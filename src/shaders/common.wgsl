@@ -62,7 +62,11 @@ struct Globals {
   //  17 ILS: localizer, glideslope deviation (full scales, + right of course /
   //     above the path), signals received (1 localizer, 2 glideslope), CDI source (0 GPS, 1 ILS)
   //  18 ILS tuned: course (deg true), distance to the threshold (nm), runway, airport (packed)
-  av: array<vec4f, 20>,
+  //  19 autopilot (autopilot.rs): lateral mode (0 off, 1 ROL, 2 HDG, 3 NAV, 4 APR),
+  //     vertical (0 off, 1 VS, 2 ALT, 3 GS), armed (1 NAV, 2 APR, 4 GS, 8 ALT),
+  //     state (0 off, 1 engaged, 2 disconnect alert)
+  //  20 autopilot vertical speed selected (fpm), 1 while the display shows it, -, -
+  av: array<vec4f, 21>,
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;

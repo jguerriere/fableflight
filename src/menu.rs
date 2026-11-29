@@ -289,7 +289,13 @@ pub const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ("B", "wheel brakes"),
         ("F / V", "flaps down / up a notch"),
         ("L", "landing gear down / up"),
+        ("Home / End", "trim nose down / up"),
         ("K", "set the heading indicator to the compass"),
+    ]),
+    ("AUTOPILOT", &[
+        ("Z", "autopilot on / off"),
+        ("X J I O", "modes: HDG, NAV, APR (ILS), ALT"),
+        ("[ ]  - =  , .", "heading bug, altitude, VS -/+"),
     ]),
     ("VIEW", &[
         ("C", "chase / cockpit camera"),
@@ -320,6 +326,7 @@ pub const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ("X", "wheel brakes (hold)"),
         ("Y + B", "parking brake on / off"),
         ("Y + D-pad up / dn", "trim nose down / up"),
+        ("Y + D-pad right", "autopilot on / off"),
         ("LB / RB", "flaps up / down a notch"),
         ("Left stick click", "landing gear"),
         ("Right stick", "look around"),
@@ -449,6 +456,7 @@ pub const PAD_FLYING: &[(&str, &str)] = &[
     ("X", "wheel brakes (hold)"),
     ("Y + B", "parking brake on / off"),
     ("Y + Up / Down", "trim nose down / up"),
+    ("Y + Right", "autopilot on / off"),
     ("LB / RB", "flaps up / down a notch"),
     ("L3", "landing gear"),
     ("RS", "look around"),
@@ -501,7 +509,15 @@ pub fn controls_list(ui: &mut egui::Ui) {
         });
         return;
     }
-    let half = (CONTROLS.len() + 1) / 2;
+    // Split where the two columns come out about as long (a heading counts
+    // for a row and a half).
+    let len = |r: &[(&str, &str)]| r.len() as f32 + 1.5;
+    let total: f32 = CONTROLS.iter().map(|(_, r)| len(r)).sum();
+    let mut acc = 0.0;
+    let half = CONTROLS.iter().position(|(_, r)| {
+        acc += len(r);
+        acc >= total * 0.5
+    }).map_or(CONTROLS.len(), |i| i + 1);
     ui.columns(2, |cols| {
         for (c, ui) in cols.iter_mut().enumerate() {
             let range = if c == 0 { 0..half } else { half..CONTROLS.len() };

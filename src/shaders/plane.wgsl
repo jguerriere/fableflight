@@ -878,7 +878,7 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       nl = 7;
       hub = false;
     }
-    case 15u, 21u: { // VOR/LOC/GS indicator driven by the GPS (15), plain VOR indicator (21)
+    case 15u, 21u: { // VOR/LOC/GS indicator driven by the GPS or an ILS (15), plain VOR indicator (21)
       let gps = id == 15u;
       let crs = select(G.av[7].y, G.av[7].x, gps);
       // The OBS card turns so the selected course sits under the index at the top.
@@ -1088,14 +1088,56 @@ fn disp_kt76(q: vec2f, px: f32) -> vec3f {
   return o * t + vec3f(0.01, 0.004, 0.002);
 }
 
-// Autopilot, on and disengaged: no modes, just the altitude selected.
+// Autopilot (G.av[19], [20]): the lateral mode at the left with what is armed
+// under it, AP in the middle while engaged (flashing after a disconnect), the
+// vertical mode and its arming, and on the right the altitude selected (or,
+// for a moment after it is changed, the vertical speed).
 fn disp_kap140(q: vec2f, px: f32) -> vec3f {
   let c = vec3f(0.55, 0.6, 0.55);
-  let alt = u32(max(G.av[6].x, 0.0));
-  var s = NOSTR;
-  if (alt >= 1000u) { s = str_put(str_num(NOSTR, alt / 1000u, 1u), G(',')); s = str_num(s, alt % 1000u, 3u); } else { s = num_str(alt); }
-  var t = lettering(q, vec2f(AP_HALF.x - 0.0068, 0.0), s, 0.0048, 1.0, 0.18, px);
-  t = max(t, lettering(q, vec2f(AP_HALF.x - 0.0008, -0.0012), S("FT"), 0.0026, 1.0, 0.18, px));
+  let A = G.av[19];
+  let V = G.av[20];
+  let st = u32(A.w + 0.5);
+  var t = 0.0;
+  if (st == 1u && V.y > 0.5) {
+    let vs = u32(abs(V.x) + 0.5);
+    var s = pick(S("+"), S("-"), V.x < -0.5);
+    if (vs >= 1000u) { s = str_put(str_num(s, vs / 1000u, 1u), G(',')); s = str_num(s, vs % 1000u, 3u); } else { s = str_num(s, vs, 1u); }
+    t = lettering(q, vec2f(AP_HALF.x - 0.0068, 0.0), s, 0.0048, 1.0, 0.18, px);
+    t = max(t, lettering(q, vec2f(AP_HALF.x - 0.0008, -0.0012), S("FPM"), 0.0022, 1.0, 0.18, px));
+  } else {
+    let alt = u32(max(G.av[6].x, 0.0));
+    var s = NOSTR;
+    if (alt >= 1000u) { s = str_put(str_num(NOSTR, alt / 1000u, 1u), G(',')); s = str_num(s, alt % 1000u, 3u); } else { s = num_str(alt); }
+    t = lettering(q, vec2f(AP_HALF.x - 0.0068, 0.0), s, 0.0048, 1.0, 0.18, px);
+    t = max(t, lettering(q, vec2f(AP_HALF.x - 0.0008, -0.0012), S("FT"), 0.0026, 1.0, 0.18, px));
+  }
+  let flash = fract(G.time.x * 2.0) < 0.6;
+  if (st == 1u || (st == 2u && flash)) {
+    t = max(t, lettering(q, vec2f(-0.0115, 0.0), S("AP"), 0.0046, 0.5, 0.2, px));
+  }
+  if (st == 1u) {
+    let lat = u32(A.x + 0.5);
+    let vert = u32(A.y + 0.5);
+    let arm = u32(A.z + 0.5);
+    var ls = S("ROL");
+    if (lat == 2u) { ls = S("HDG"); }
+    if (lat == 3u) { ls = S("NAV"); }
+    if (lat == 4u) { ls = S("APR"); }
+    t = max(t, lettering(q, vec2f(-AP_HALF.x + 0.0016, 0.0013), ls, 0.0036, 0.0, 0.18, px));
+    var vs = S("VS");
+    if (vert == 2u) { vs = S("ALT"); }
+    if (vert == 3u) { vs = S("GS"); }
+    t = max(t, lettering(q, vec2f(-0.0035, 0.0013), vs, 0.0036, 0.0, 0.18, px));
+    // Armed modes, small, under the active ones.
+    var la = NOSTR;
+    if ((arm & 1u) != 0u) { la = S("NAV ARM"); }
+    if ((arm & 2u) != 0u) { la = S("APR ARM"); }
+    t = max(t, lettering(q, vec2f(-AP_HALF.x + 0.0016, -0.0032), la, 0.0022, 0.0, 0.18, px));
+    var va = NOSTR;
+    if ((arm & 2u) != 0u || (arm & 4u) != 0u) { va = S("GS ARM"); }
+    if ((arm & 8u) != 0u) { va = S("ALT ARM"); }
+    t = max(t, lettering(q, vec2f(-0.0035, -0.0032), va, 0.0022, 0.0, 0.18, px));
+  }
   return c * t + vec3f(0.004, 0.005, 0.005);
 }
 

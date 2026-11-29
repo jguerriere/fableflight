@@ -3,6 +3,7 @@ mod airfield;
 mod airmodels;
 mod airports;
 mod audio;
+mod autopilot;
 mod avionics;
 mod buildings;
 mod cabin;
@@ -162,6 +163,10 @@ struct Args {
     airport: Option<String>,
     runway: Option<String>,
     approach: bool,
+    /// engage the autopilot once airborne, in these modes (scripted runs)
+    autopilot: Option<Vec<String>>,
+    /// game time runs this many times faster than the clock (scripted runs on a slow machine)
+    time_scale: f64,
 }
 
 fn parse_args() -> Args {
@@ -208,6 +213,8 @@ fn parse_args() -> Args {
         airport: None,
         runway: None,
         approach: false,
+        autopilot: None,
+        time_scale: 1.0,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -256,6 +263,9 @@ fn parse_args() -> Args {
                 a.approach = true;
                 used = 1;
             }
+            // on,hdg,nav,apr,alt,vs=+500,bug=270,sel=4500: engage the autopilot once airborne
+            "--autopilot" => a.autopilot = v.get(i + 1).map(|s| s.split(',').map(String::from).collect()),
+            "--time-scale" => a.time_scale = num(&v, i).unwrap_or(1.0).clamp(0.1, 50.0),
             "--alt" => a.alt = num(&v, i),
             "--agl" => a.agl = num(&v, i),
             "--heading" => a.heading = num(&v, i).unwrap_or(a.heading),
@@ -376,7 +386,7 @@ fn parse_args() -> Args {
                 used = 1;
             }
             "--help" | "-h" => {
-                println!("fablegame [--menu | --no-menu] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--time HOURS] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--weather] [--pause-menu flight|places|weather|game|settings|controls[@SECONDS]] [--airport CODE [--runway 28L] [--approach]] [--max-zoom 8..19] [--cockpit] [--fov DEG] [--look YAW,PITCH[,DX,DY,DZ]] [--no-hud] [--no-vsync] [--no-taa] [--mute] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--damage rwing=4.3,laileron=0,rudder=0.5,prop=0.5,engine=0.4,oil=0.6,crack=1,nosegear=0,lsnap=3.4,rfold=3.2,tail=2.0]");
+                println!("fablegame [--menu | --no-menu] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--time HOURS] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--weather] [--pause-menu flight|places|weather|game|settings|controls[@SECONDS]] [--airport CODE [--runway 28L] [--approach]] [--autopilot on,hdg,nav,apr,alt,vs=500,bug=270,sel=4500] [--time-scale N] [--max-zoom 8..19] [--cockpit] [--fov DEG] [--look YAW,PITCH[,DX,DY,DZ]] [--no-hud] [--no-vsync] [--no-taa] [--mute] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--damage rwing=4.3,laileron=0,rudder=0.5,prop=0.5,engine=0.4,oil=0.6,crack=1,nosegear=0,lsnap=3.4,rfold=3.2,tail=2.0]");
                 std::process::exit(0);
             }
             other => {
@@ -524,6 +534,10 @@ struct Game {
     /// the instruments' own state: lags, gyros, the compass card
     gauges: gauges::Gauges,
     av: avionics::Avionics,
+    /// the autopilot, and modes to engage once airborne (scripted runs)
+    ap: autopilot::Autopilot,
+    ap_at: Option<Vec<String>>,
+    time_scale: f64,
     head_live: bool,
     /// the cockpit warnings sounding, and when each latched one last tripped
     /// (pull up, too low, sink rate, gear) so they do not flicker
@@ -676,7 +690,7 @@ impl Game {
             g_slow: 1.0, last_bump: 0.0, was_ground: false, prev_vs: 0.0, prev_gear: plane.gear, prev_flaps: plane.flaps, quit: false,
             mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
             sheds: damage::Sheds::default(), fx_anchor: plane.pos, fx_shift: DVec3::ZERO, smoke_acc: 0.0, flash: Vec::new(), damage_spec: args.damage.clone(), wreck_dirty: false, wreck_t: 0.0, wreck_seen: 0.0,
-            start_rx: None, name_rx: None, last_click: -10.0, n_cars: 0, city_glow: 0.0, gauges: gauges::Gauges::new(&plane, secs.to_bits()), av: { let mut a = avionics::Avionics::new(); a.respawn(&plane); a }, plane,
+            start_rx: None, name_rx: None, last_click: -10.0, n_cars: 0, city_glow: 0.0, gauges: gauges::Gauges::new(&plane, secs.to_bits()), av: { let mut a = avionics::Avionics::new(); a.respawn(&plane); a }, ap: autopilot::Autopilot::new(), ap_at: args.autopilot.clone(), time_scale: args.time_scale, plane,
             airport_rx: None, hold_spot: None,
             pending_airport: args.airport.as_deref().and_then(|c| {
                 let i = airports::Db::get().find(c);
@@ -746,6 +760,7 @@ impl Game {
     fn respawn_at(&mut self, lat: f64, lon: f64, alt: f64, heading: f64, speed: f64) {
         self.hold_spot = None;
         self.parking_brake = false;
+        self.ap.disengage("", false);
         self.plane = Plane::spawn(lat, lon, alt, heading, speed);
         // The spawn speed is through the air, not over the ground.
         self.plane.wind = self.wx.steady(self.plane.pos, 300.0);
@@ -859,8 +874,18 @@ impl Game {
             brake: k(KeyCode::KeyB),
             boost: k(KeyCode::Space),
         };
+        // Elevator trim, as on the gamepad: Home nose down, End nose up (the
+        // keypad's 7 and 1 too). Trimming by hand takes the autopilot off.
+        let trim = ax(k(KeyCode::End) || k(KeyCode::Numpad1), k(KeyCode::Home) || k(KeyCode::Numpad7));
         self.gamepad(dt, &mut c);
         c.brake |= self.parking_brake;
+        if trim != 0.0 && self.mode == Mode::Fly && !self.pause_open && !self.crashed {
+            self.plane.trim = (self.plane.trim + trim * 0.035 * dt).clamp(-0.05, 0.24);
+            if self.ap.on {
+                self.ap.disengage("TRIM", true);
+                self.ap_disconnected();
+            }
+        }
         if let Some(t) = self.crash_at {
             if self.real > t && !self.crashed {
                 c.pitch = -1.0;
@@ -881,6 +906,7 @@ impl Game {
     /// | X (hold) | wheel brakes |
     /// | Y + B | parking brake on / off |
     /// | Y + d-pad up / down | elevator trim nose down / up |
+    /// | Y + d-pad right | autopilot on / off |
     /// | LB / RB | flaps up / down a notch |
     /// | left stick click | landing gear |
     /// | right stick | look around |
@@ -1029,6 +1055,10 @@ impl Game {
             if trim != 0.0 && !self.crashed {
                 // Winds the trim (the angle of attack the elevator holds) at about 2 degrees a second.
                 self.plane.trim = (self.plane.trim + trim * 0.035 * dt).clamp(-0.05, 0.24);
+                if self.ap.on {
+                    self.ap.disengage("TRIM", true);
+                    self.ap_disconnected();
+                }
             }
         }
 
@@ -1077,6 +1107,7 @@ impl Game {
                 (self.cam_yaw, self.cam_pitch) = self.cam_home;
                 self.head.zoom = 1.0;
             }
+            (_, Button::DPadRight) if modifier => self.ap_toggle(),
             (_, Button::East) if modifier => {
                 self.parking_brake = !self.parking_brake;
                 self.status = if self.parking_brake { "Parking brake set" } else { "Parking brake released" }.into();
@@ -1182,6 +1213,17 @@ impl Game {
             KeyCode::F3 => self.wx.open = !self.wx.open,
             KeyCode::KeyP => self.paused = !self.paused,
             KeyCode::KeyH => self.show_hud = !self.show_hud,
+            KeyCode::KeyZ if !self.crashed => self.ap_toggle(),
+            KeyCode::KeyX if !self.crashed => self.ap.press_hdg(),
+            KeyCode::KeyJ if !self.crashed => self.ap.press_nav(false),
+            KeyCode::KeyI if !self.crashed => self.ap.press_nav(true),
+            KeyCode::KeyO if !self.crashed => self.ap.press_alt(&self.plane),
+            KeyCode::BracketLeft => self.av.bug = (self.av.bug - 1.0).rem_euclid(360.0),
+            KeyCode::BracketRight => self.av.bug = (self.av.bug + 1.0).rem_euclid(360.0),
+            KeyCode::Minus => self.av.ap_alt = (self.av.ap_alt - 100.0).max(0.0),
+            KeyCode::Equal => self.av.ap_alt = (self.av.ap_alt + 100.0).min(20_000.0),
+            KeyCode::Comma => self.ap.nudge_vs(-100.0, self.time),
+            KeyCode::Period => self.ap.nudge_vs(100.0, self.time),
             KeyCode::KeyK if !self.crashed => {
                 self.gauges.sync_dg(&self.plane);
                 self.status = "Heading indicator set to the compass".into();
@@ -1199,6 +1241,38 @@ impl Game {
                 self.shots.insert(0, (0.0, p, None));
             }
             _ => {}
+        }
+    }
+
+    /// Keys that repeat while held: the heading bug, the selected altitude
+    /// and the vertical speed.
+    fn repeats(code: KeyCode) -> bool {
+        matches!(code, KeyCode::BracketLeft | KeyCode::BracketRight | KeyCode::Minus | KeyCode::Equal | KeyCode::Comma | KeyCode::Period)
+    }
+
+    /// The autopilot's AP key: engage (wings level, holding the vertical
+    /// speed), or let go with the disconnect tone.
+    fn ap_toggle(&mut self) {
+        if self.ap.on {
+            self.ap.disengage("", true);
+            self.ap_disconnected();
+            return;
+        }
+        match self.ap.engage(&self.plane, self.av.ap_alt as f64) {
+            Ok(()) => self.flash.retain(|(f, _)| !f.starts_with("AUTOPILOT")),
+            Err(why) => {
+                self.status = format!("Autopilot will not engage: {why}");
+                self.status_until = self.real + 3.0;
+            }
+        }
+    }
+
+    /// The autopilot has just let go: the tone, and why on the HUD.
+    fn ap_disconnected(&mut self) {
+        let why = self.ap.why;
+        self.flash.push((if why.is_empty() { "AUTOPILOT DISCONNECT".into() } else { format!("AUTOPILOT DISCONNECT  {why}") }, self.real));
+        if let Some(a) = &self.audio {
+            a.event(audio::Event::Disconnect);
         }
     }
 
@@ -1669,6 +1743,31 @@ impl Game {
             }
         }
         let in_menu = self.mode == Mode::Menu;
+        // A scripted run's autopilot, engaged once it is flying.
+        if self.ap_at.is_some() && self.mode == Mode::Fly && self.airport_rx.is_none() && !self.plane.on_ground && self.time > 0.3 {
+            let modes = self.ap_at.take().unwrap_or_default();
+            for m in &modes {
+                let (k, v) = m.split_once('=').unwrap_or((m, ""));
+                let num = v.parse::<f64>().ok();
+                match k {
+                    "bug" => self.av.bug = num.unwrap_or(0.0).rem_euclid(360.0) as f32,
+                    "sel" => self.av.ap_alt = num.unwrap_or(4500.0) as f32,
+                    _ => {}
+                }
+            }
+            self.ap_toggle();
+            for m in &modes {
+                let (k, v) = m.split_once('=').unwrap_or((m, ""));
+                match k {
+                    "hdg" => self.ap.press_hdg(),
+                    "nav" => self.ap.press_nav(false),
+                    "apr" => self.ap.press_nav(true),
+                    "alt" => self.ap.press_alt(&self.plane),
+                    "vs" => self.ap.nudge_vs(v.parse::<f64>().unwrap_or(0.0) - self.ap.vs, self.time),
+                    _ => {}
+                }
+            }
+        }
 
         if let Some((page, t)) = self.pause_at {
             if self.real >= t && self.mode == Mode::Fly {
@@ -1681,7 +1780,7 @@ impl Game {
                 self.pause_at = None;
             }
         }
-        let scale = if self.paused || in_menu || self.pause_open || self.real < self.hold { 0.0 } else { 1.0 };
+        let scale = if self.paused || in_menu || self.pause_open || self.real < self.hold { 0.0 } else { self.time_scale };
         let dt = dt_real * scale;
         self.time += dt;
         if !in_menu {
@@ -1710,9 +1809,23 @@ impl Game {
         if !self.crashed && !in_menu {
             self.acc += dt;
             let h = 1.0 / 180.0;
+            let ap_was = self.ap.on;
             while self.acc >= h {
                 self.acc -= h;
-                let imp = self.plane.step(h, &c, &self.world);
+                // The autopilot works the controls (the pilot's small inputs
+                // added to its own; a firm one takes them back) and the trim.
+                let mut cs = c;
+                if self.ap.on && self.ap.watch(&self.plane, &c).is_none() {
+                    let nav = self.av.nav(&self.plane);
+                    let sel = autopilot::Sel { bug: self.av.bug as f64, alt: self.av.ap_alt as f64, nav: nav.as_ref() };
+                    if let Some(o) = self.ap.fly(h, &self.plane, sel) {
+                        cs.pitch = (c.pitch + o.pitch).clamp(-1.0, 1.0);
+                        cs.roll = (c.roll + o.roll).clamp(-1.0, 1.0);
+                        cs.yaw = (c.yaw + o.yaw).clamp(-1.0, 1.0);
+                        self.plane.trim = (self.plane.trim + o.trim * h).clamp(-0.05, 0.24);
+                    }
+                }
+                let imp = self.plane.step(h, &cs, &self.world);
                 self.gauges.update(h, &self.plane, self.time);
                 self.av.step(h, &self.plane);
                 steps += 1;
@@ -1784,6 +1897,7 @@ impl Game {
                     }
                 }
                 if let Some(imp) = imp {
+                    self.ap.disengage("", false);
                     self.r.clear_particles();
                     let tears = self.wreck_meshes();
                     let mut crash = Crash::new(&imp, &self.plane, &self.group_mesh, &tears, self.rng.0 ^ self.frame, self.wx.steady(imp.pos, 40.0));
@@ -1827,7 +1941,11 @@ impl Game {
                     break;
                 }
             }
+            if ap_was && !self.ap.on && self.ap.alert > 0.0 {
+                self.ap_disconnected();
+            }
         }
+        self.ap.tick(dt);
         if dt > 0.0 {
             self.destr.update(dt as f32, &self.world, &mut femit);
             // Buildings next door that heavy falling pieces went through.
@@ -2251,6 +2369,7 @@ impl Game {
         if !in_menu {
             self.av.refresh(&self.plane, &self.world);
             g.av = self.av.block(&self.plane, params[0][1], self.time);
+            [g.av[19], g.av[20]] = self.ap.rows(self.time);
         }
         if !self.crashed && !in_menu {
             let base = Mat4::from_rotation_translation(self.plane.rot.as_quat(), (self.plane.pos - cam).as_vec3());
@@ -3264,6 +3383,14 @@ impl Game {
         let stats = self.world.stats;
         let airport_hud = self.airport_hud();
         let nav_hud = self.nav_hud();
+        // The autopilot's modes: what it is doing, then what is armed (with
+        // the heading bug in HDG and the altitude selected).
+        let ap_hud = self.ap.on.then(|| {
+            let (on, armed) = self.ap.modes();
+            let on = if self.ap.lat == autopilot::Lat::Hdg { on.replacen("HDG", &format!("HDG {:03.0}°", self.av.bug), 1) } else { on };
+            let armed = if armed.is_empty() { String::new() } else { format!("   arm {armed}") };
+            format!("AP  {on}{armed}   SEL {:.0} ft", self.av.ap_alt)
+        });
         self.src.google.update_attribution(lat.to_degrees(), lon.to_degrees(), agl);
         self.flash.retain(|(_, t)| self.real - t < 4.0);
         let out = self.egui_ctx.clone().run_ui(raw, |root| {
@@ -3312,9 +3439,12 @@ impl Game {
                                 shadow(ui, "GEAR UP  (L)".into(), 20.0, Color32::from_rgb(255, 90, 60));
                             }
                         }
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         if let Some((l, ils)) = &nav_hud {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             shadow(ui, l.clone(), 14.0, if *ils { Color32::from_rgb(120, 230, 140) } else { Color32::from_rgb(235, 120, 235) });
+                        }
+                        if let Some(l) = &ap_hud {
+                            shadow(ui, l.clone(), 14.0, Color32::from_rgb(120, 230, 140));
                         }
                         if self.plane.stalled && !self.crashed {
                             shadow(ui, "STALL".into(), 20.0, Color32::from_rgb(255, 90, 60));
@@ -3606,7 +3736,7 @@ impl ApplicationHandler for App {
                                 g.key(code);
                             }
                         } else if !(consumed || g.goto_open) {
-                            if !k.repeat {
+                            if !k.repeat || Game::repeats(code) {
                                 g.key(code);
                             }
                             g.keys.insert(code);

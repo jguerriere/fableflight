@@ -2,9 +2,10 @@
 //! tuned to, the transponder, the GPS navigating direct to the nearest
 //! airport fit to land at (there is no flight plan), the airports round about
 //! for its map, the course deviation it gives the CDI, and the two hour
-//! meters. There is no autopilot: it sits powered and disengaged with an
-//! altitude selected. Everything goes to the shader as `Globals::av` (see
-//! common.wgsl for the layout).
+//! meters, with the heading bug and the altitude selected for the autopilot
+//! (autopilot.rs, which flies the course given here as `Nav`). Everything
+//! goes to the shader as `Globals::av` (see common.wgsl for the layout; the
+//! autopilot fills in its own rows).
 //!
 //! The course indicator is fed by the GPS en route and by an instrument
 //! landing system near a runway. Every runway end long and paved enough is
@@ -25,7 +26,7 @@ use std::f64::consts::TAU;
 const NM: f64 = 1852.0;
 /// How many airports the map is given.
 pub const MAP_APTS: usize = 8;
-pub const ROWS: usize = 20;
+pub const ROWS: usize = 21;
 
 /// Full-scale deflection of the localizer needle (deg either side: a course
 /// 5° wide), and of the glideslope needle; the glide path (deg).
@@ -163,6 +164,24 @@ impl Ils {
         let (x, y, z) = self.local(pos);
         ils_dev(x, y, z, self.len, self.aim)
     }
+
+    /// The course to fly on it, while its localizer can be received.
+    pub fn nav(&self, pos: DVec3) -> Option<Nav> {
+        let d = self.dev(pos);
+        let (x, y, z) = self.local(pos);
+        let above = z - (self.aim - x) * GLIDE.to_radians().tan();
+        Some(Nav { src: Src::Ils, dtk: self.course, xtk: y, loc: Some(d.loc?), gs: d.gs, above, height: z, dist: (-x).max(0.0) })
+    }
+
+    /// A runway of `len` m whose threshold is at a latitude and longitude
+    /// (radians) and `elev` m up, landing on a course (deg true): for tests.
+    #[cfg(test)]
+    pub fn test_runway(lat: f64, lon: f64, elev: f64, course: f64, len: f64) -> Ils {
+        let thr = geo::lla_to_pos(lat, lon, 0.0);
+        let (east, north, up) = geo::enu(thr);
+        let dir = north * course.to_radians().cos() + east * course.to_radians().sin();
+        Ils { apt: 0, ident: "TST".into(), thr, dir, right: dir.cross(up), course, len, aim: crate::traffic::aim_dist(len as f32) as f64, elev, lat, lon, fitted: true }
+    }
 }
 
 pub struct Avionics {
@@ -216,9 +235,12 @@ pub struct Nav {
     pub dtk: f64,
     pub xtk: f64,
     /// on an ILS: the localizer angle (deg, + right of course) and the
-    /// glideslope's (deg, + above)
+    /// glideslope's (deg, + above), the height above the glide path and
+    /// above the threshold (m)
     pub loc: Option<f64>,
     pub gs: Option<f64>,
+    pub above: f64,
+    pub height: f64,
     /// distance to go: to the threshold on an ILS, the waypoint by GPS (m)
     pub dist: f64,
 }
@@ -317,15 +339,11 @@ impl Avionics {
         self.wpt
     }
 
-    /// The course the indicator shows (see `Nav`): the ILS while its
-    /// localizer can be received, else the GPS's.
+    /// The course the indicator shows and the autopilot follows (see `Nav`):
+    /// the ILS while its localizer can be received, else the GPS's.
     pub fn nav(&self, p: &Plane) -> Option<Nav> {
-        if let Some(i) = &self.ils {
-            let d = i.dev(p.pos);
-            if let Some(loc) = d.loc {
-                let (x, y, _) = i.local(p.pos);
-                return Some(Nav { src: Src::Ils, dtk: i.course, xtk: y, loc: Some(loc), gs: d.gs, dist: (-x).max(0.0) });
-            }
+        if let Some(n) = self.ils.as_ref().and_then(|i| i.nav(p.pos)) {
+            return Some(n);
         }
         let w = self.wpt?;
         let a = &Db::get().apts[w as usize];
@@ -342,7 +360,7 @@ impl Avionics {
         // Within a few hundred metres of where direct-to was set the course is
         // the bearing itself.
         let (dtk, xtk) = if cl > 0.05 * NM { (cx.atan2(cy).to_degrees().rem_euclid(360.0), -(cx * -o.1 - cy * -o.0) / cl) } else { (wp.0.atan2(wp.1).to_degrees().rem_euclid(360.0), 0.0) };
-        Some(Nav { src: Src::Gps, dtk, xtk, loc: None, gs: None, dist })
+        Some(Nav { src: Src::Gps, dtk, xtk, loc: None, gs: None, above: 0.0, height: f64::INFINITY, dist })
     }
 
     /// The meters, each physics step.
