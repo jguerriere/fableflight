@@ -576,7 +576,7 @@ fn list_row(ui: &mut Ui, r: &Rec, w: f32) -> egui::Response {
     let x = rect.left() + 18.0;
     let place: String = r.place().chars().take(30).collect();
     p.text(Pos2::new(x, rect.top() + 3.0), Align2::LEFT_TOP, format!("{}  {}", r.date_str(), place), FontId::proportional(12.5), Color32::WHITE);
-    let ac: String = r.aircraft().chars().take(30).collect();
+    let ac: String = r.aircraft().chars().take(if r.video.is_some() { 22 } else { 30 }).collect();
     p.text(Pos2::new(x, rect.top() + 19.0), Align2::LEFT_TOP, format!("{ac}  ·  {}", r.cause.short()), FontId::proportional(11.0), DIM);
     let toll = if r.fatal > 0 { format!("{} killed", r.fatal) } else { r.injury.name().to_string() };
     let tc = if r.fatal() { Color32::from_rgb(255, 120, 100) } else { DIM };
@@ -693,7 +693,7 @@ pub fn card(ui: &mut Ui, i: u32, max_h: f32) -> Option<Act> {
         ui.label(RichText::new(if r.incident { "Incident" } else { "Accident" }).size(12.0).color(DIM));
     });
     let t = db.text(i);
-    egui::ScrollArea::vertical().id_salt(("card", i)).max_height((max_h - 200.0).max(120.0)).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(("card", i)).max_height((max_h - 235.0 - 40.0 * db.videos_of(i).len() as f32).max(100.0)).show(ui, |ui| {
         // ---- the record
         egui::Frame::new().fill(Color32::from_rgb(236, 232, 222)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -771,6 +771,7 @@ pub fn card(ui: &mut Ui, i: u32, max_h: f32) -> Option<Act> {
     if fly.clicked() {
         act = Some(Act::Brief(i));
     }
+    video_buttons(ui, i);
     if menu::wide_button(ui, "Read the NTSB report", padui::Hint::Text("opens the browser"), false, true).on_hover_text(accidents::report_url(r.ntsb)).clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(accidents::report_url(r.ntsb)));
     }
@@ -780,6 +781,17 @@ pub fn card(ui: &mut Ui, i: u32, max_h: f32) -> Option<Act> {
         ui.hyperlink_to(RichText::new("CAROL").size(10.5), accidents::CAROL);
     });
     act
+}
+
+/// "Watch the debrief — <channel>" for each video matched to the record
+/// (assets/accident_videos.tsv): it opens YouTube in the browser. Only the
+/// channel is named here; the game shows nothing of the video itself.
+fn video_buttons(ui: &mut Ui, i: u32) {
+    for v in Db::get().videos_of(i) {
+        if menu::wide_button(ui, &format!("Watch the debrief — {}", v.channel), padui::Hint::Text("YouTube"), false, true).on_hover_text(v.url()).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(v.url()));
+        }
+    }
 }
 
 /// The findings, aircraft by aircraft: C cause, F factor; before 2008 under
@@ -940,7 +952,7 @@ pub fn debrief(ctx: &egui::Context, f: &recon::Flight, crashed: bool) -> Option<
             ui.label(RichText::new(format!("{} · {} · {}", r.aircraft(), r.place(), r.date_str())).size(18.0).strong().color(Color32::WHITE));
             ui.label(RichText::new(format!("NTSB {}", r.ntsb)).monospace().size(12.5).color(DIM));
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().id_salt("debrief_scroll").max_height((screen.height() - 220.0).max(150.0)).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("debrief_scroll").max_height((screen.height() - 220.0 - 40.0 * db.videos_of(i).len() as f32).max(120.0)).show(ui, |ui| {
                 paper(ui, "WHAT THE NTSB FOUND · VERBATIM", |ui| {
                     if !t.cause.is_empty() {
                         ui.label(RichText::new("Probable cause").size(11.0).strong().color(INK));
@@ -969,7 +981,7 @@ pub fn debrief(ctx: &egui::Context, f: &recon::Flight, crashed: bool) -> Option<
                             ui.end_row();
                         };
                         row(ui, "Outcome", f.outcome.as_ref().map(|o| o.text()).unwrap_or_else(|| if crashed { "Crashed".into() } else { "In flight".into() }));
-                        row(ui, "Time flown", crate::logbook::hmm(f.t));
+                        row(ui, "Time flown", if f.t < 3600.0 { format!("{} min {:02} s", (f.t / 60.0) as u32, (f.t % 60.0) as u32) } else { crate::logbook::hmm(f.t) });
                         let nm = f.closest / 1852.0;
                         row(ui, "Closest to the site", if f.closest.is_finite() { format!("{:.1} nm ({:.0} m){}", nm, f.closest, if r.pos.approximate() { ", to an approximate site" } else { "" }) } else { "—".into() });
                         if let Some((td, sc)) = &f.landing {
@@ -980,6 +992,7 @@ pub fn debrief(ctx: &egui::Context, f: &recon::Flight, crashed: bool) -> Option<
                 });
             });
             ui.add_space(8.0);
+            video_buttons(ui, i);
             if menu::wide_button(ui, "Read the NTSB report", padui::Hint::Text("opens the browser"), false, true).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(accidents::report_url(r.ntsb)));
             }

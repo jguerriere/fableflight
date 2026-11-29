@@ -714,7 +714,6 @@ pub struct Video {
 }
 
 impl Video {
-    #[allow(dead_code)] // (the video debriefs come in the next commit)
     pub fn url(&self) -> String {
         format!("https://www.youtube.com/watch?v={}", self.id)
     }
@@ -745,7 +744,6 @@ pub struct Db {
     pub recs: Vec<Rec>,
     /// the same records, packed for the globe
     pub pts: Vec<Pt>,
-    #[allow(dead_code)] // (the video debriefs come in the next commit)
     pub videos: Vec<Video>,
     by_ntsb: HashMap<&'static str, u32>,
     grid: HashMap<(i16, i16), Vec<u32>>,
@@ -952,7 +950,6 @@ impl Db {
     }
 
     /// The video debriefs of a record.
-    #[allow(dead_code)] // (the video debriefs come in the next commit)
     pub fn videos_of(&self, i: u32) -> Vec<&Video> {
         let r = &self.recs[i as usize];
         self.videos.iter().filter(|v| v.ntsb == r.ntsb).collect()
@@ -1321,6 +1318,12 @@ mod tests {
         assert!(t.cause.is_empty());
         assert!(t.defining.starts_with("IN FLIGHT COLLISION WITH OBJECT"));
         assert!(t.findings[0].iter().any(|(c, s)| *c == 'F' && s.contains("WIRE,STATIC")), "{:?}", t.findings);
+        // The video table (assets/accident_videos.tsv) is read and joined to its records.
+        assert!(db.videos.len() >= 200, "{} videos", db.videos.len());
+        let i = db.find("ERA13FA088").unwrap();
+        assert!(db.recs[i as usize].video.is_some());
+        assert_eq!(db.videos_of(i)[0].channel, "Pilot Debrief");
+        assert_eq!(db.filter(&Filter { video_only: true, ..Default::default() }).len(), db.recs.iter().filter(|r| r.video.is_some()).count());
         // Filtering all of it is quick enough to do every frame a slider moves.
         let t0 = std::time::Instant::now();
         let f = Filter { text: "cessna 172".into(), fatal_only: true, ..Default::default() };
