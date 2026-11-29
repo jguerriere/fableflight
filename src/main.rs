@@ -123,7 +123,11 @@ struct Args {
     vsync: bool,
     taa: bool,
     offline: bool,
-    shots: Vec<(f64, PathBuf, Option<(f64, f64, f64)>)>,
+    shots: Vec<(f64, PathBuf, Option<Vec<f64>>)>,
+    /// cockpit look for scripted shots: yaw, pitch (deg, pitch down +), eye offset (body frame, m)
+    look: Option<Vec<f64>>,
+    /// no HUD text over the view, for screenshots
+    no_hud: bool,
     /// record frames + audio to a directory: (dir, start, seconds), fixed 30 fps steps
     record: Option<(PathBuf, f64, f64)>,
     crash_at: Option<f64>,
@@ -179,6 +183,8 @@ fn parse_args() -> Args {
         taa: true,
         offline: false,
         shots: Vec::new(),
+        look: None,
+        no_hud: false,
         record: None,
         crash_at: None,
         hold: 0.0,
@@ -296,11 +302,25 @@ fn parse_args() -> Args {
             "--shot" => {
                 // path@seconds[@yaw,pitch,distance]
                 let f: Vec<&str> = v.get(i + 1).map(|s| s.split('@').collect()).unwrap_or_default();
+                // In the cockpit the third part is yaw,pitch (deg, down +)[,fov[,dx,dy,dz]]:
+                // the look, the field of view and the eye moved from the seat (m).
                 if f.len() >= 2 {
                     let c: Vec<f64> = f.get(2).map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
-                    a.shots.push((f[1].parse().unwrap_or(5.0), PathBuf::from(f[0]), if c.len() == 3 { Some((c[0], c[1], c[2])) } else { None }));
+                    a.shots.push((f[1].parse().unwrap_or(5.0), PathBuf::from(f[0]), if c.len() >= 2 { Some(c) } else { None }));
                 }
                 a.menu.get_or_insert(false);
+            }
+            "--look" => {
+                // cockpit: yaw,pitch (deg, pitch down +)[,dx,dy,dz eye offset, m]
+                let p: Vec<f64> = v.get(i + 1).map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+                if p.len() >= 2 {
+                    a.look = Some(p);
+                    a.cockpit = true;
+                }
+            }
+            "--no-hud" => {
+                a.no_hud = true;
+                used = 1;
             }
             "--record" => {
                 // dir@start@seconds: every frame steps 1/30 s; PNG frames + audio.wav
@@ -354,7 +374,7 @@ fn parse_args() -> Args {
                 used = 1;
             }
             "--help" | "-h" => {
-                println!("fablegame [--menu | --no-menu] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--time HOURS] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--weather] [--pause-menu flight|places|weather|game|settings|controls[@SECONDS]] [--airport CODE [--runway 28L] [--approach]] [--max-zoom 8..19] [--cockpit] [--fov DEG] [--no-vsync] [--no-taa] [--mute] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--damage rwing=4.3,laileron=0,rudder=0.5,prop=0.5,engine=0.4,oil=0.6,crack=1,nosegear=0,lsnap=3.4,rfold=3.2,tail=2.0]");
+                println!("fablegame [--menu | --no-menu] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--time HOURS] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--weather] [--pause-menu flight|places|weather|game|settings|controls[@SECONDS]] [--airport CODE [--runway 28L] [--approach]] [--max-zoom 8..19] [--cockpit] [--fov DEG] [--look YAW,PITCH[,DX,DY,DZ]] [--no-hud] [--no-vsync] [--no-taa] [--mute] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--damage rwing=4.3,laileron=0,rudder=0.5,prop=0.5,engine=0.4,oil=0.6,crack=1,nosegear=0,lsnap=3.4,rfold=3.2,tail=2.0]");
                 std::process::exit(0);
             }
             other => {
@@ -453,7 +473,9 @@ struct Game {
     goto_rx: Option<std::sync::mpsc::Receiver<Option<(f64, f64, f64, String)>>>,
     status: String,
     status_until: f64,
-    shots: Vec<(f64, PathBuf, Option<(f64, f64, f64)>)>,
+    shots: Vec<(f64, PathBuf, Option<Vec<f64>>)>,
+    /// where the eye has been moved to from the seat (scripted close-ups)
+    eye_off: DVec3,
     crash_at: Option<f64>,
     hold: f64,
     gilrs: Option<gilrs::Gilrs>,
@@ -639,15 +661,15 @@ impl Game {
             let (lo, hi) = model.pieces.iter().flat_map(|p| p.mesh.v.iter()).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(v.pos.into()), hi.max(v.pos.into())));
             [((lo + hi) * 0.5).extend(0.0).to_array(), ((hi - lo) * 0.5 + 0.25).extend(0.0).to_array()]
         };
-        let (cy, cp, cd) = args.cam.unwrap_or((0.0, 0.2, 16.0));
+        let (cy, cp, cd) = match &args.look { Some(l) => (l[0], l[1].to_radians(), 16.0), None => args.cam.unwrap_or((0.0, 0.2, 16.0)) };
         let mut g = Self {
             gkey: src.google.key(), gkey_show: false, gm_logo: None, window, r, world, src, model, piece_mesh, group_mesh, piece_cut, crashed: false, crash: None, crash_real: 0.0, egui_ctx, egui_state, keys: HashSet::new(), drag: false, last_cursor: None,
             cam_yaw: cy.to_radians(), cam_pitch: cp, cam_dist: cd, cam_mode: if args.cockpit { 1 } else { 0 }, cam_pos, cam_dir: -plane.forward(), cam_look: plane.pos, orbit: 0.0, cam_rise: 0.0, cam_clear_t: 0.0, cam_ang: None, cam_hold: 0.0,
             utc: (args.hour - lon / 15.0).rem_euclid(24.0), doy: args.day.unwrap_or(doy), wx, time: 0.0, real: 0.0, last: Instant::now(), acc: 0.0, wave_off: DVec2::ZERO, prev_cam: cam_pos, prev_vp: [[0.0; 4]; 4], taa: args.taa, prev_plane: Mat4::IDENTITY, plane_box,
-            frame: 0, fps: 60.0, paused: false, show_help: false, show_hud: true, goto_open: false, goto_text: String::new(), goto_rx: None,
-            status, status_until: 8.0, shots: args.shots.clone(), crash_at: args.crash_at, hold: args.hold, gilrs: open_gamepads(), pad: Controls::default(), pad_id: None, pad_fixed: Vec::new(), pad_events: Vec::new(), pad_move: None, pad_skip: None, pad_rep: None, pad_home: false, parking_brake: false, cam_home: (cy.to_radians(), cp), rng: crash::Rng(secs.to_bits() | 1),
+            frame: 0, fps: 60.0, paused: false, show_help: false, show_hud: !args.no_hud, goto_open: false, goto_text: String::new(), goto_rx: None,
+            status, status_until: 8.0, shots: args.shots.clone(), eye_off: args.look.as_ref().filter(|l| l.len() >= 5).map(|l| DVec3::new(l[2], l[3], l[4])).unwrap_or(DVec3::ZERO), crash_at: args.crash_at, hold: args.hold, gilrs: open_gamepads(), pad: Controls::default(), pad_id: None, pad_fixed: Vec::new(), pad_events: Vec::new(), pad_move: None, pad_skip: None, pad_rep: None, pad_home: false, parking_brake: false, cam_home: (cy.to_radians(), cp), rng: crash::Rng(secs.to_bits() | 1),
             audio: if args.record.is_some() { Some(audio::Audio::offline()) } else if args.mute { None } else { audio::Audio::new() },
-            record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: true, volume: 1.0, info_open: false, info_page: menu::Page::Flight, pause_open: false, pause_page: menu::Page::Game, pause_at: args.pause_menu, look_sens: 1.0, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: args.fov.unwrap_or(cockpit::FOV).clamp(30.0, 90.0), head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4],
+            record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: true, volume: 1.0, info_open: false, info_page: menu::Page::Flight, pause_open: false, pause_page: menu::Page::Game, pause_at: args.pause_menu, look_sens: 1.0, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: args.fov.unwrap_or(cockpit::FOV).clamp(6.0, 90.0), head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4],
             g_slow: 1.0, last_bump: 0.0, was_ground: false, prev_vs: 0.0, prev_gear: plane.gear, prev_flaps: plane.flaps, quit: false,
             mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
             sheds: damage::Sheds::default(), fx_anchor: plane.pos, fx_shift: DVec3::ZERO, smoke_acc: 0.0, flash: Vec::new(), damage_spec: args.damage.clone(), wreck_dirty: false, wreck_t: 0.0, wreck_seen: 0.0,
@@ -1991,7 +2013,7 @@ impl Game {
             let shake = DVec3::new(jit() * 0.006, jit() * 0.006, 0.0);
             let wob = DQuat::from_rotation_y(jit() * 0.004) * DQuat::from_rotation_x(jit() * 0.004);
             let r = self.plane.rot * wob * view.rot;
-            cam = self.plane.pos + self.plane.rot * (view.eye + shake);
+            cam = self.plane.pos + self.plane.rot * (view.eye + self.eye_off + shake);
             dir = r * DVec3::NEG_Z;
             upv = r * DVec3::Y;
             self.cam_pos = cam;
@@ -2343,8 +2365,18 @@ impl Game {
             }
         }
         // Scripted shots can pre-position the chase camera for the next capture.
-        if let Some((_, _, Some((y, p, d)))) = self.shots.first() {
-            (self.cam_yaw, self.cam_pitch, self.cam_dist) = (y.to_radians(), *p, *d);
+        if let Some((_, _, Some(c))) = self.shots.first() {
+            if self.cam_mode == 1 {
+                (self.cam_yaw, self.cam_pitch) = (c[0].to_radians(), c[1].to_radians());
+                if let Some(f) = c.get(2) {
+                    self.cockpit_fov = f.clamp(6.0, 90.0) as f32;
+                }
+                if c.len() >= 6 {
+                    self.eye_off = DVec3::new(c[3], c[4], c[5]);
+                }
+            } else if c.len() >= 3 {
+                (self.cam_yaw, self.cam_pitch, self.cam_dist) = (c[0].to_radians(), c[1], c[2]);
+            }
         }
         let had_shots = shot.is_some() && self.shots.is_empty();
         let (skin_slots, skins) = if in_menu { (Vec::new(), Vec::new()) } else { self.destr.skin_draws() };
