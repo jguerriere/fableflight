@@ -236,13 +236,14 @@ pub enum Page {
     Flight,
     Places,
     Weather,
+    Logbook,
     Game,
     Settings,
     Controls,
 }
 
 impl Page {
-    pub const INFO: [Page; 3] = [Page::Flight, Page::Places, Page::Weather];
+    pub const INFO: [Page; 4] = [Page::Flight, Page::Places, Page::Weather, Page::Logbook];
     pub const PAUSE: [Page; 3] = [Page::Game, Page::Settings, Page::Controls];
 
     pub fn name(self) -> &'static str {
@@ -250,6 +251,7 @@ impl Page {
             Page::Flight => "Flight",
             Page::Places => "Go to",
             Page::Weather => "Weather",
+            Page::Logbook => "Logbook",
             Page::Game => "Game",
             Page::Settings => "Settings",
             Page::Controls => "Controls",
@@ -310,7 +312,7 @@ pub const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ("F3", "weather & time window"),
     ]),
     ("GAME", &[
-        ("Tab", "flight panel: instruments, places, weather"),
+        ("Tab", "flight panel: instruments, places, weather, logbook"),
         ("Esc", "pause menu: settings, globe, quit"),
         ("P", "pause without the menu"),
         ("G", "go to a place or address"),
@@ -318,6 +320,7 @@ pub const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ("U", "sound on / off"),
         ("F2", "anti-aliasing (TAA) on / off"),
         ("F1", "quick key reference"),
+        ("Enter", "close the landing result"),
     ]),
     ("GAMEPAD (MSFS 2020 layout)", &[
         ("Left stick", "pitch and roll"),
@@ -422,6 +425,26 @@ pub fn wide_button(ui: &mut egui::Ui, text: &str, hint: Hint, primary: bool, ena
         padui::paint_spec(&p, x, resp.rect.center().y, spec, h, hc);
     }
     resp
+}
+
+/// The colour a landing's grade is shown in: green for A down to red for F.
+pub fn grade_colour(g: char) -> Color32 {
+    match g {
+        'A' => Color32::from_rgb(110, 225, 135),
+        'B' => Color32::from_rgb(185, 225, 105),
+        'C' => ACCENT,
+        'D' => Color32::from_rgb(255, 150, 60),
+        _ => Color32::from_rgb(255, 90, 60),
+    }
+}
+
+/// A landing's grade as a badge: the letter on a rounded square of its colour.
+pub fn grade_badge(ui: &mut egui::Ui, g: char, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let c = grade_colour(g);
+    ui.painter().rect_filled(rect, size * 0.22, c.gamma_multiply(0.22));
+    ui.painter().rect_stroke(rect, size * 0.22, Stroke::new(1.5, c), egui::StrokeKind::Inside);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, g, egui::FontId::proportional(size * 0.62), c);
 }
 
 /// A small section heading.
