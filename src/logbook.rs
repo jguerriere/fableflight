@@ -336,14 +336,24 @@ pub struct Entry {
     pub g: f64,
     pub bounces: u32,
     pub touch_and_go: bool,
+    /// the NTSB case number when this was an accident reconstruction (empty for an ordinary flight)
+    pub case: String,
+    /// how it ended when it was not a landing: "crashed", "wrecked" or
+    /// "ended" (a reconstruction ended by the pilot); empty for a landing
+    pub outcome: String,
 }
 
 impl Entry {
+    /// A landing, as opposed to a reconstruction that ended otherwise.
+    pub fn is_landing(&self) -> bool {
+        self.outcome.is_empty()
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "date": self.date, "from": self.from, "to": self.to, "runway": self.rwy, "seconds": self.secs,
             "grade": self.grade.to_string(), "points": self.points, "sink_fpm": self.sink, "peak_g": self.g,
-            "bounces": self.bounces, "touch_and_go": self.touch_and_go,
+            "bounces": self.bounces, "touch_and_go": self.touch_and_go, "ntsb_case": self.case, "outcome": self.outcome,
         })
     }
     fn from_json(j: &Value) -> Option<Entry> {
@@ -360,6 +370,8 @@ impl Entry {
             g: j["peak_g"].as_f64().unwrap_or(1.0),
             bounces: j["bounces"].as_u64().unwrap_or(0) as u32,
             touch_and_go: j["touch_and_go"].as_bool().unwrap_or(false),
+            case: s("ntsb_case"),
+            outcome: s("outcome"),
         })
     }
 }
@@ -399,11 +411,13 @@ impl Logbook {
         }
     }
 
-    /// Hours flown, landings made, and the best of them.
+    /// Hours flown, landings made, and the best of them (a reconstruction
+    /// that ended in a crash is flight time, not a landing).
     pub fn totals(&self) -> (f64, usize, Option<&Entry>) {
         let hours = self.entries.iter().map(|e| e.secs).sum::<f64>() / 3600.0;
-        let best = self.entries.iter().max_by(|a, b| a.points.cmp(&b.points).then(b.sink.total_cmp(&a.sink)));
-        (hours, self.entries.len(), best)
+        let landings = self.entries.iter().filter(|e| e.is_landing());
+        let best = landings.clone().max_by(|a, b| a.points.cmp(&b.points).then(b.sink.total_cmp(&a.sink)));
+        (hours, landings.count(), best)
     }
 }
 
@@ -636,7 +650,7 @@ mod tests {
     }
 
     fn entry(k: u32) -> Entry {
-        Entry { date: stamp(1_790_000_000 + k as u64 * 3600), from: "KSQL".into(), to: "KSFO".into(), rwy: "28R".into(), secs: 900.0 + k as f64, grade: 'B', points: 80 + k % 20, sink: 210.5, g: 1.31, bounces: k % 2, touch_and_go: k % 3 == 0 }
+        Entry { date: stamp(1_790_000_000 + k as u64 * 3600), from: "KSQL".into(), to: "KSFO".into(), rwy: "28R".into(), secs: 900.0 + k as f64, grade: 'B', points: 80 + k % 20, sink: 210.5, g: 1.31, bounces: k % 2, touch_and_go: k % 3 == 0, case: String::new(), outcome: String::new() }
     }
 
     #[test]
@@ -662,6 +676,31 @@ mod tests {
         std::fs::write(&p, br#"{"flights": [{"date": "x", "seconds": 60}, {"nonsense": true}, 7]}"#).unwrap();
         assert_eq!(Logbook::load(path.clone()).entries.len(), 1);
         assert!(Logbook::load(Some(dir.join("missing.json"))).entries.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconstructions_are_logged_apart() {
+        let dir = temp_dir("logbook-case");
+        let path = Logbook::path_in(Some(dir.clone()));
+        let mut lb = Logbook::load(path.clone());
+        lb.add(entry(1));
+        lb.add(Entry { case: "ERA23LA191".into(), outcome: "crashed".into(), grade: '-', points: 0, ..entry(2) });
+        lb.add(Entry { case: "ERA23LA191".into(), ..entry(3) });
+        lb.save();
+        let back = Logbook::load(path);
+        assert_eq!(back.entries, lb.entries);
+        assert_eq!((back.entries[1].case.as_str(), back.entries[1].outcome.as_str(), back.entries[1].is_landing()), ("ERA23LA191", "crashed", false));
+        // The crash is flight time, not a landing.
+        let (hours, n, best) = back.totals();
+        assert_eq!(n, 2);
+        assert!((hours - (2706.0 / 3600.0)).abs() < 1e-9);
+        assert_eq!(best.unwrap().points, 83);
+        // A logbook from before reconstructions reads as ordinary flights.
+        let old = serde_json::json!({"flights": [{"date": "2026-01-01 10:00Z", "seconds": 60}]});
+        std::fs::write(dir.join("old.json"), old.to_string()).unwrap();
+        let e = &Logbook::load(Some(dir.join("old.json"))).entries[0];
+        assert!(e.case.is_empty() && e.is_landing());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

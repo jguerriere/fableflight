@@ -321,6 +321,7 @@ pub const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ("F2", "anti-aliasing (TAA) on / off"),
         ("F1", "quick key reference"),
         ("Enter", "close the landing result"),
+        ("F4", "end an accident reconstruction: debrief"),
     ]),
     ("GAMEPAD (MSFS 2020 layout)", &[
         ("Left stick", "pitch and roll"),
