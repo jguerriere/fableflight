@@ -3,6 +3,7 @@ mod airfield;
 mod airmodels;
 mod airports;
 mod audio;
+mod avionics;
 mod buildings;
 mod cabin;
 mod cockpit;
@@ -14,6 +15,7 @@ mod fetch;
 mod fluid;
 mod geo;
 mod gauges;
+mod glyphs;
 mod gmaps;
 mod tiles3d;
 mod impostor;
@@ -521,6 +523,7 @@ struct Game {
     cockpit_fov: f32,
     /// the instruments' own state: lags, gyros, the compass card
     gauges: gauges::Gauges,
+    av: avionics::Avionics,
     head_live: bool,
     /// the cockpit warnings sounding, and when each latched one last tripped
     /// (pull up, too low, sink rate, gear) so they do not flicker
@@ -673,7 +676,7 @@ impl Game {
             g_slow: 1.0, last_bump: 0.0, was_ground: false, prev_vs: 0.0, prev_gear: plane.gear, prev_flaps: plane.flaps, quit: false,
             mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
             sheds: damage::Sheds::default(), fx_anchor: plane.pos, fx_shift: DVec3::ZERO, smoke_acc: 0.0, flash: Vec::new(), damage_spec: args.damage.clone(), wreck_dirty: false, wreck_t: 0.0, wreck_seen: 0.0,
-            start_rx: None, name_rx: None, last_click: -10.0, n_cars: 0, city_glow: 0.0, gauges: gauges::Gauges::new(&plane, secs.to_bits()), plane,
+            start_rx: None, name_rx: None, last_click: -10.0, n_cars: 0, city_glow: 0.0, gauges: gauges::Gauges::new(&plane, secs.to_bits()), av: { let mut a = avionics::Avionics::new(); a.respawn(&plane); a }, plane,
             airport_rx: None, hold_spot: None,
             pending_airport: args.airport.as_deref().and_then(|c| {
                 let i = airports::Db::get().find(c);
@@ -762,6 +765,7 @@ impl Game {
         self.warn_t = [-10.0; 4];
         (self.g_slow, self.was_ground, self.prev_vs, self.prev_gear, self.prev_flaps) = (1.0, false, 0.0, self.plane.gear, self.plane.flaps);
         self.gauges = gauges::Gauges::new(&self.plane, self.frame ^ 0x9e37);
+        self.av.respawn(&self.plane);
     }
 
     /// On the ground, at rest, waiting for the terrain under it to load.
@@ -772,6 +776,7 @@ impl Game {
             self.plane.dmg.apply_spec(spec);
         }
         self.gauges = gauges::Gauges::new(&self.plane, self.frame ^ 0x51ed);
+        self.av.respawn(&self.plane);
         self.cam_pos = self.plane.pos - self.plane.forward() * 16.0;
         self.cam_dir = -self.plane.forward();
         self.prev_cam = self.cam_pos;
@@ -1707,6 +1712,7 @@ impl Game {
                 self.acc -= h;
                 let imp = self.plane.step(h, &c, &self.world);
                 self.gauges.update(h, &self.plane, self.time);
+                self.av.step(h, &self.plane);
                 steps += 1;
                 scrape_n += self.plane.sparks.len();
                 // Anything the aircraft ploughed through goes over in its direction of travel.
@@ -2167,6 +2173,7 @@ impl Game {
             cut_v: [[0.0; 4]; tiles3d::MAX_CUT_V / 2],
             cs: [[0.0; 4]; 8],
             alto: [if in_menu { 0.0 } else { self.wx.alto }, 4800f32.max(self.wx.cloud_base + 0.4 * self.wx.cloud_depth + 800.0), 0.0, 0.0],
+            av: [[0.0; 4]; avionics::ROWS],
         };
         if !in_menu {
             let cells = self.wx.storm_cells(cam);
@@ -2239,6 +2246,10 @@ impl Game {
             }
         }
         let params = self.instruments(agl);
+        if !in_menu {
+            self.av.refresh(&self.plane);
+            g.av = self.av.block(&self.plane, params[0][1], self.time);
+        }
         if !self.crashed && !in_menu {
             let base = Mat4::from_rotation_translation(self.plane.rot.as_quat(), (self.plane.pos - cam).as_vec3());
             let pose = self.plane.pose(&self.model.pieces);

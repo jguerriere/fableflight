@@ -20,13 +20,18 @@ struct Obj { model: mat4x4f, tint: vec4f, glow: vec4f, params: array<vec4f, 6>, 
 // params[3] oil temp F, oil pressure psi, EGT 0..1, amps
 // params[4] suction, clock (s), gear position, flaps deg
 // params[5] nav lights (on: 1000 + the compass card's heading), strobe flash, beacon flash, landing light
+// The radios, GPS and counters read G.av (common.wgsl), which is per frame, not per piece.
 
 const M_PAINT = 0u; const M_LIVERY = 1u; const M_ALU = 2u; const M_STEEL = 3u; const M_RUBBER = 4u;
 const M_PLASTIC = 5u; const M_FABRIC = 6u; const M_GLASS = 7u; const M_LAMP = 8u; const M_GAUGE = 9u;
 const M_BLACK = 10u; const M_EXHAUST = 11u; const M_SCREW = 12u; const M_PROP = 13u; const M_DISPLAY = 14u;
-const M_SATIN = 15u; const M_PROPDISC = 16u;
+const M_SATIN = 15u; const M_PROPDISC = 16u; const M_LEGEND = 17u; const M_MOULD = 18u;
 const P_FUSE = 1u; const P_WING = 2u; const P_CTRL = 3u; const P_COWL = 4u; const P_TAIL = 5u; const P_TREAD = 6u;
 const P_LINING = 7u; const P_SEAT = 8u; const P_CARPET = 9u; const P_PANEL = 10u; const P_PLACARD = 11u; const P_KNURL = 12u;
+const P_GRAIN = 13u;
+// A legend's pattern is its ink: 20 white or black by the ground it is on, 21
+// white, 22 black, 23 red, 24 green, 25 amber, 26 cyan; 27-29 lit green, amber, white.
+const P_INK = 20u;
 
 const WHITE_PAINT = vec3f(0.80, 0.80, 0.78);
 const NAVY = vec3f(0.010, 0.024, 0.075);
@@ -162,152 +167,102 @@ fn baggage_door(L: vec3f) -> f32 {
 
 // ---------------------------------------------------------------- lettering
 
-// Stroke font: digits, N E S W and a point (glyphs 0-14; 15 is a space).
-var<private> GSEG: array<vec4f, 99> = array<vec4f, 99>(
-  vec4f(0.25, 0.0, 0.75, 0.0),
-  vec4f(0.75, 0.0, 1.0, 0.4),
-  vec4f(1.0, 0.4, 1.0, 1.6),
-  vec4f(1.0, 1.6, 0.75, 2.0),
-  vec4f(0.75, 2.0, 0.25, 2.0),
-  vec4f(0.25, 2.0, 0.0, 1.6),
-  vec4f(0.0, 1.6, 0.0, 0.4),
-  vec4f(0.0, 0.4, 0.25, 0.0),
-  vec4f(0.5, 0.0, 0.5, 2.0),
-  vec4f(0.5, 2.0, 0.2, 1.65),
-  vec4f(0.0, 1.6, 0.25, 2.0),
-  vec4f(0.25, 2.0, 0.75, 2.0),
-  vec4f(0.75, 2.0, 1.0, 1.6),
-  vec4f(1.0, 1.6, 1.0, 1.25),
-  vec4f(1.0, 1.25, 0.0, 0.0),
-  vec4f(0.0, 0.0, 1.0, 0.0),
-  vec4f(0.0, 1.7, 0.25, 2.0),
-  vec4f(0.25, 2.0, 0.75, 2.0),
-  vec4f(0.75, 2.0, 1.0, 1.65),
-  vec4f(1.0, 1.65, 1.0, 1.35),
-  vec4f(1.0, 1.35, 0.7, 1.05),
-  vec4f(0.7, 1.05, 0.35, 1.05),
-  vec4f(0.7, 1.05, 1.0, 0.75),
-  vec4f(1.0, 0.75, 1.0, 0.35),
-  vec4f(1.0, 0.35, 0.75, 0.0),
-  vec4f(0.75, 0.0, 0.25, 0.0),
-  vec4f(0.25, 0.0, 0.0, 0.3),
-  vec4f(0.75, 0.0, 0.75, 2.0),
-  vec4f(0.75, 2.0, 0.0, 0.6),
-  vec4f(0.0, 0.6, 1.0, 0.6),
-  vec4f(1.0, 2.0, 0.05, 2.0),
-  vec4f(0.05, 2.0, 0.0, 1.1),
-  vec4f(0.0, 1.1, 0.65, 1.2),
-  vec4f(0.65, 1.2, 1.0, 0.85),
-  vec4f(1.0, 0.85, 1.0, 0.35),
-  vec4f(1.0, 0.35, 0.7, 0.0),
-  vec4f(0.7, 0.0, 0.25, 0.0),
-  vec4f(0.25, 0.0, 0.0, 0.3),
-  vec4f(0.9, 1.9, 0.6, 2.0),
-  vec4f(0.6, 2.0, 0.3, 2.0),
-  vec4f(0.3, 2.0, 0.0, 1.5),
-  vec4f(0.0, 1.5, 0.0, 0.4),
-  vec4f(0.0, 0.4, 0.3, 0.0),
-  vec4f(0.3, 0.0, 0.7, 0.0),
-  vec4f(0.7, 0.0, 1.0, 0.35),
-  vec4f(1.0, 0.35, 1.0, 0.8),
-  vec4f(1.0, 0.8, 0.7, 1.15),
-  vec4f(0.7, 1.15, 0.3, 1.15),
-  vec4f(0.3, 1.15, 0.0, 0.85),
-  vec4f(0.0, 2.0, 1.0, 2.0),
-  vec4f(1.0, 2.0, 0.35, 0.0),
-  vec4f(0.5, 1.1, 0.15, 1.3),
-  vec4f(0.15, 1.3, 0.1, 1.75),
-  vec4f(0.1, 1.75, 0.35, 2.0),
-  vec4f(0.35, 2.0, 0.65, 2.0),
-  vec4f(0.65, 2.0, 0.9, 1.75),
-  vec4f(0.9, 1.75, 0.85, 1.3),
-  vec4f(0.85, 1.3, 0.5, 1.1),
-  vec4f(0.5, 1.1, 0.05, 0.85),
-  vec4f(0.05, 0.85, 0.0, 0.35),
-  vec4f(0.0, 0.35, 0.3, 0.0),
-  vec4f(0.3, 0.0, 0.7, 0.0),
-  vec4f(0.7, 0.0, 1.0, 0.35),
-  vec4f(1.0, 0.35, 0.95, 0.85),
-  vec4f(0.95, 0.85, 0.5, 1.1),
-  vec4f(0.1, 0.1, 0.4, 0.0),
-  vec4f(0.4, 0.0, 0.7, 0.0),
-  vec4f(0.7, 0.0, 1.0, 0.5),
-  vec4f(1.0, 0.5, 1.0, 1.6),
-  vec4f(1.0, 1.6, 0.7, 2.0),
-  vec4f(0.7, 2.0, 0.3, 2.0),
-  vec4f(0.3, 2.0, 0.0, 1.65),
-  vec4f(0.0, 1.65, 0.0, 1.2),
-  vec4f(0.0, 1.2, 0.3, 0.85),
-  vec4f(0.3, 0.85, 0.7, 0.85),
-  vec4f(0.7, 0.85, 1.0, 1.15),
-  vec4f(0.0, 0.0, 0.0, 2.0),
-  vec4f(0.0, 2.0, 1.0, 0.0),
-  vec4f(1.0, 0.0, 1.0, 2.0),
-  vec4f(1.0, 0.0, 0.0, 0.0),
-  vec4f(0.0, 0.0, 0.0, 2.0),
-  vec4f(0.0, 2.0, 1.0, 2.0),
-  vec4f(0.0, 1.0, 0.75, 1.0),
-  vec4f(1.0, 1.7, 0.75, 2.0),
-  vec4f(0.75, 2.0, 0.25, 2.0),
-  vec4f(0.25, 2.0, 0.0, 1.7),
-  vec4f(0.0, 1.7, 0.0, 1.35),
-  vec4f(0.0, 1.35, 0.25, 1.05),
-  vec4f(0.25, 1.05, 0.75, 0.95),
-  vec4f(0.75, 0.95, 1.0, 0.65),
-  vec4f(1.0, 0.65, 1.0, 0.3),
-  vec4f(1.0, 0.3, 0.75, 0.0),
-  vec4f(0.75, 0.0, 0.25, 0.0),
-  vec4f(0.25, 0.0, 0.0, 0.3),
-  vec4f(0.0, 2.0, 0.25, 0.0),
-  vec4f(0.25, 0.0, 0.5, 1.2),
-  vec4f(0.5, 1.2, 0.75, 0.0),
-  vec4f(0.75, 0.0, 1.0, 2.0),
-  vec4f(0.45, 0.08, 0.55, 0.08)
-);
-var<private> GSTART: array<u32, 17> = array<u32, 17>(0u, 8u, 10u, 16u, 27u, 30u, 38u, 49u, 51u, 65u, 76u, 79u, 83u, 94u, 98u, 99u, 99u);
-
+// The stroke font (glyphs.rs): GSEG holds every glyph's segments, a byte to a
+// coordinate, GSTART where each glyph's begin. A string is a Str: six bits a
+// glyph, five to a word, and its length. The S(...) and G(...) in this file
+// are written out by glyphs::expand before it is compiled, and LEGA / LEGB
+// are the two lines of each printed legend in the cockpit.
+// @FONT
+fn seg_of(w: u32) -> vec4f {
+  return vec4f(f32(w & 255u) * 0.01 - 0.5, f32((w >> 8u) & 255u) * 0.0125 - 0.5, f32((w >> 16u) & 255u) * 0.01 - 0.5, f32(w >> 24u) * 0.0125 - 0.5);
+}
 fn glyph_d(g: u32, p: vec2f) -> f32 {
   var d = 1e3;
-  let s = GSTART[g];
   let e = GSTART[g + 1u];
-  for (var i = s; i < e; i++) {
-    let q = GSEG[i];
+  for (var i = GSTART[g]; i < e; i++) {
+    let q = seg_of(GSEG[i]);
     d = min(d, seg_d(p, q.xy, q.zw));
   }
   return d;
 }
-// A packed string (4 bits a glyph, first lowest) at p in glyph units: glyphs
-// are 1 wide, 2 tall, 1.45 apart. Returns ink coverage.
-fn text(p: vec2f, code: u32, n: u32, stroke: f32, aa: f32) -> f32 {
+fn glyph_of(s: Str, k: u32) -> u32 { return (s.c[k / 5u] >> (6u * (k % 5u))) & 63u; }
+// Ink of a string at p in glyph units (glyphs 1 wide, 2 tall, set 1.45 apart):
+// only the one glyph under p is looked at.
+fn text(p: vec2f, s: Str, stroke: f32, aa: f32) -> f32 {
   if (p.y < -0.6 || p.y > 2.6 || p.x < -0.6) { return 0.0; }
   let k = i32(floor((p.x + 0.225) / 1.45));
-  if (k < 0 || k >= i32(n)) { return 0.0; }
-  let g = (code >> (4u * u32(k))) & 15u;
+  if (k < 0 || k >= i32(s.n)) { return 0.0; }
+  let g = glyph_of(s, u32(k));
+  if (g == G(' ')) { return 0.0; }
   let d = glyph_d(g, vec2f(p.x - f32(k) * 1.45, p.y));
   return 1.0 - smoothstep(stroke - aa, stroke + aa, d);
 }
-fn num_code(v: u32) -> vec2u {
-  var digs = array<u32, 6>(0u, 0u, 0u, 0u, 0u, 0u);
-  var x = v;
-  var n = 0u;
-  loop {
-    digs[n] = x % 10u;
-    x = x / 10u;
-    n = n + 1u;
-    if (x == 0u || n >= 6u) { break; }
+const NOSTR = Str(vec4u(0u), 0u);
+fn pick(f: Str, t: Str, c: bool) -> Str { if (c) { return t; } return f; }
+fn str_put(s: Str, g: u32) -> Str {
+  var r = s;
+  if (r.n < 20u) {
+    r.c[r.n / 5u] = r.c[r.n / 5u] | (g << (6u * (r.n % 5u)));
+    r.n = r.n + 1u;
   }
-  var code = 0u;
-  for (var i = 0u; i < n; i++) { code = code | (digs[n - 1u - i] << (4u * i)); }
-  return vec2u(code, n);
+  return r;
 }
-// A string centred on c, glyph height h (same units as p).
-fn label_code(p: vec2f, c: vec2f, code: u32, n: u32, h: f32, aa: f32) -> f32 {
-  let s = h * 0.5;
-  let w = (f32(n) * 1.45 - 0.45) * s;
-  return text((p - c + vec2f(w * 0.5, h * 0.5)) / s, code, n, 0.17, aa / s + 0.02);
+// v in decimal on the end of s, at least `digits` long (zero-padded).
+fn str_num(s: Str, v: u32, digits: u32) -> Str {
+  var n = 1u;
+  var p = 1u;
+  loop {
+    if (n >= 9u || (p * 10u > v && n >= digits)) { break; }
+    p = p * 10u;
+    n = n + 1u;
+  }
+  var r = s;
+  for (var i = 0u; i < n; i++) {
+    r = str_put(r, (v / p) % 10u);
+    p = max(p / 10u, 1u);
+  }
+  return r;
 }
-fn pack(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32) -> u32 {
-  return a | (b << 4u) | (c << 8u) | (d << 12u) | (e << 16u) | (f << 20u);
+fn num_str(v: u32) -> Str { return str_num(NOSTR, v, 1u); }
+// A frequency in MHz with `dec` decimals: 118.300, 117.95.
+fn freq_str(f: f32, dec: u32) -> Str {
+  let k = select(100u, 1000u, dec == 3u);
+  let v = u32(round(f * f32(k)));
+  return str_num(str_put(str_num(NOSTR, v / k, 3u), G('.')), v % k, dec);
+}
+// An identifier packed as avionics.rs packs it: up to four glyphs (index + 1), six bits each.
+fn ident_str(v: f32) -> Str {
+  let u = u32(max(v, 0.0));
+  var s = NOSTR;
+  for (var k = 0u; k < 4u; k++) {
+    let g = (u >> (6u * k)) & 63u;
+    if (g == 0u) { break; }
+    s = str_put(s, g - 1u);
+  }
+  return s;
+}
+// A string set at o: `align` 0 puts its left end there, 0.5 its middle, 1 its
+// right end; o is its middle top to bottom. Glyphs h tall, strokes w (glyph units).
+fn lettering(p: vec2f, o: vec2f, s: Str, h: f32, align: f32, w: f32, aa: f32) -> f32 {
+  let k = h * 0.5;
+  let wd = (f32(s.n) * 1.45 - 0.45) * k;
+  return text((p - o + vec2f(wd * align, h * 0.5)) / k, s, w, aa / k + 0.02);
+}
+fn label(p: vec2f, c: vec2f, s: Str, h: f32, aa: f32) -> f32 { return lettering(p, c, s, h, 0.5, 0.17, aa); }
+
+// A printed legend (glyphs.rs LEGENDS) fitted to its quad: uv -1..1 across a
+// quad `aspect` times as wide as it is tall; one line, or two.
+fn legend(id: u32, uv: vec2f, aspect: f32, px: f32) -> f32 {
+  let a = LEGA[id];
+  let b = LEGB[id];
+  let p = vec2f(uv.x * aspect, uv.y);
+  if (b.n == 0u) {
+    let h = min(1.2, 3.5 * aspect / max(f32(a.n) * 1.45 - 0.45, 0.5));
+    return lettering(p, vec2f(0.0), a, h, 0.5, 0.15, px);
+  }
+  let h = min(0.8, 3.5 * aspect / max(f32(max(a.n, b.n)) * 1.45 - 0.45, 0.5));
+  let y = h * 0.66;
+  return max(lettering(p, vec2f(0.0, y), a, h, 0.5, 0.15, px), lettering(p, vec2f(0.0, -y), b, h, 0.5, 0.15, px));
 }
 
 // ---------------------------------------------------------------- paint scheme
@@ -342,8 +297,7 @@ fn livery(L: vec3f, aa: f32) -> vec3f {
   // left and tail-to-nose on the right as painted.
   if (ax > 0.1 && L.z > 1.6 && L.z < 3.0 && L.y > 0.0 && L.y < 0.3) {
     let tx = (2.25 - L.z) * sign(L.x) + 0.44;
-    let reg = pack(10u, 4u, 1u, 9u, 6u, 12u);
-    let ink = text(vec2f(tx, L.y - 0.045) / 0.09, reg, 6u, 0.13, aa / 0.09 + 0.01);
+    let ink = text(vec2f(tx, L.y - 0.045) / 0.09, S("N4196S"), 0.13, aa / 0.09 + 0.01);
     c = mix(c, NAVY, ink);
   }
   return c;
@@ -383,7 +337,7 @@ fn weather(L: vec3f, N: vec3f, base: vec3f) -> vec4f {
 fn chord_at(s: f32) -> f32 { return select(1.65 - 0.5 * (s - 2.55) / 2.95, 1.65, s <= 2.55); }
 
 // Height (m), seam dirt, rivet coverage, for the surface pattern.
-fn relief(pt: u32, uv: vec2f, L: vec3f, Nl: vec3f, px: f32) -> vec3f {
+fn relief(pt: u32, uv: vec2f, L: vec3f, Nl: vec3f, px: f32, wear: f32) -> vec3f {
   var h = 0.0;
   var dirt = 0.0;
   var rv = 0.0;
@@ -508,6 +462,12 @@ fn relief(pt: u32, uv: vec2f, L: vec3f, Nl: vec3f, px: f32) -> vec3f {
     case 9u: { h += 0.0015 * nz(L * 45.0).r * (1.0 - smoothstep(0.001, 0.004, px)); }
     case 10u: { h += 0.0002 * nz(L * 160.0).r * (1.0 - smoothstep(0.0003, 0.0012, px)); }
     case 12u: { h += 0.00025 * sin((L.x + L.y * 1.3 + L.z * 0.7) * 2600.0) * (1.0 - smoothstep(0.0002, 0.0008, px)); }
+    case 13u: { // moulded pebble grain, worn smooth where hands go (wear)
+      let g = nz(L * 520.0);
+      let pebble = smoothstep(0.3, 0.75, g.r) * 0.7 + 0.3 * g.b;
+      h += 0.00009 * pebble * (1.0 - 0.8 * sat(wear)) * (1.0 - smoothstep(0.00015, 0.0007, px));
+      dirt += 0.25 * (1.0 - pebble) * (1.0 - sat(wear));
+    }
     case 6u: { // tyre tread: circumferential grooves
       var c = vec3f(sign(L.x) * 1.25, -1.31, 0.30);
       var r = 0.19;
@@ -529,7 +489,7 @@ fn relief(pt: u32, uv: vec2f, L: vec3f, Nl: vec3f, px: f32) -> vec3f {
 
 // ---------------------------------------------------------------- instruments
 // Each instrument only sets up what is on its face below; the graduations,
-// arcs, needles and lettering are then drawn once, so the shader stays small.
+// arcs, pointers and lettering are then drawn once, so the shader stays small.
 
 fn ang_of(uv: vec2f) -> f32 { return atan2(uv.x, uv.y); }
 fn unwrap(th: f32, a0: f32) -> f32 { return a0 + fract((th - a0) / 6.2831853) * 6.2831853; }
@@ -559,16 +519,63 @@ fn needle(uv: vec2f, a: f32, len: f32, w: f32, tail: f32, px: f32) -> f32 {
   let r = w * mix(1.0, 0.3, sat(t / len));
   return 1.0 - smoothstep(-px, px, length(uv - d * t) - r);
 }
+// Pointers of other shapes: 1 long and thin with an arrow head (the
+// altimeter's hundreds), 2 short and broad (thousands), 3 a fine line out to a
+// triangle near the rim (ten thousands).
+fn pointer(uv: vec2f, a: f32, len: f32, w: f32, tail: f32, kind: f32, px: f32) -> f32 {
+  if (kind < 0.5) { return needle(uv, a, len, w, tail, px); }
+  let d = vec2f(sin(a), cos(a));
+  let along = dot(uv, d);
+  let across = abs(uv.x * d.y - uv.y * d.x);
+  var hw = w;
+  if (kind < 1.5) {
+    hw = select(w, w * 2.8 * (len - along) / (len * 0.16), along > len * 0.84);
+  } else if (kind < 2.5) {
+    hw = select(w, w * (len - along) / (len * 0.3) + w * 0.25, along > len * 0.7);
+  } else {
+    hw = select(w, w * 5.0 * (len - along) / (len * 0.2), along > len * 0.8);
+  }
+  let inside = smoothstep(-tail - px, -tail + px, along) * smoothstep(len + px, len - px, along);
+  return inside * (1.0 - smoothstep(-px, px, across - max(hw, 0.0)));
+}
 fn dial(v: f32, vmin: f32, vmax: f32, a0: f32, a1: f32) -> f32 { return a0 + sat((v - vmin) / (vmax - vmin)) * (a1 - a0); }
 fn rad(d: f32) -> f32 { return d * 0.017453293; }
 // Compass card lettering: N, 3, 6, E, 12 ... for card index 0..11.
-fn card_code(k: i32) -> vec2u {
+fn card_code(k: i32) -> Str {
   let ki = u32((k % 12 + 12) % 12);
-  if (ki == 0u) { return vec2u(10u, 1u); }
-  if (ki == 3u) { return vec2u(11u, 1u); }
-  if (ki == 6u) { return vec2u(12u, 1u); }
-  if (ki == 9u) { return vec2u(13u, 1u); }
-  return num_code(ki * 3u);
+  if (ki == 0u) { return S("N"); }
+  if (ki == 3u) { return S("E"); }
+  if (ki == 6u) { return S("S"); }
+  if (ki == 9u) { return S("W"); }
+  return num_str(ki * 3u);
+}
+// A mechanical counter seen through its window: `n` drums, the last tenths
+// (black on white, the others white on black), each turning on to its next
+// digit as the one after it rolls past 9. q from the window's middle, h a
+// digit's height. Returns rgb, and 1 inside the window.
+fn drums(q: vec2f, v: f32, n: i32, h: f32, px: f32) -> vec4f {
+  let cw = h * 0.74;
+  let half = vec2f(cw * f32(n) * 0.5, h * 0.62);
+  if (abs(q.x) > half.x || abs(q.y) > half.y) { return vec4f(0.0); }
+  let k = clamp(i32(floor((q.x + half.x) / cw)), 0, n - 1);
+  let u = max(v, 0.0) / pow(10.0, f32(n - 2 - k));
+  var pos = u - floor(u / 10.0) * 10.0;
+  if (k < n - 1) { pos = floor(pos) + sat((u * 10.0 - floor(u) * 10.0) - 9.0); }
+  let d0 = floor(pos);
+  let f = pos - d0;
+  let lp = vec2f(q.x - (-half.x + (f32(k) + 0.5) * cw), q.y);
+  let gs = h * 0.36;
+  let aa = px / gs + 0.03;
+  let p0 = (lp - vec2f(0.0, f * h)) / gs + vec2f(0.5, 1.0);
+  let p1 = (lp - vec2f(0.0, (f - 1.0) * h)) / gs + vec2f(0.5, 1.0);
+  let ink = max(1.0 - smoothstep(0.2 - aa, 0.2 + aa, glyph_d(u32(d0) % 10u, p0)), 1.0 - smoothstep(0.2 - aa, 0.2 + aa, glyph_d(u32(d0 + 1.0) % 10u, p1)));
+  let tenth = k == n - 1;
+  var c = select(mix(vec3f(0.015), vec3f(0.85), ink), mix(vec3f(0.8, 0.79, 0.75), vec3f(0.01), ink), tenth);
+  // The drums are round: darker toward the top and bottom of the window, and dark between them.
+  c *= 1.0 - 0.75 * pow(abs(q.y) / half.y, 2.0);
+  let gap = abs(fract((q.x + half.x) / cw + 0.5) - 0.5) * cw;
+  c *= smoothstep(cw * 0.04, cw * 0.09, gap);
+  return vec4f(c, 1.0);
 }
 
 // The face of an instrument: rgb albedo, a = how much of it is luminous paint.
@@ -584,83 +591,177 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
   var col = vec3f(0.0);
   var cov = 0.0;
   var ndl = 0.0;
-  // Dial: angles, value range, graduations.
-  var a0 = 0.0; var a1 = 0.0; var vmin = 0.0; var vmax = 1.0; var tn = 0.0; var tper = 1.0;
+  // Dial: angles, value range, graduations (from tick_from if given).
+  var a0 = 0.0; var a1 = 0.0; var vmin = 0.0; var vmax = 1.0; var tn = 0.0; var tper = 1.0; var tick_from = -1e9;
   var q = uv;                       // where the dial is drawn (small gauges sit low)
   // Numbers round the dial: count, first value, step, divisor, radius, height.
   var ln = 0.0; var lfirst = 0.0; var lstep = 1.0; var ldiv = 1.0; var lr = 0.6; var lh = 0.15;
-  // Coloured arcs (value from, to; colour) and a red line.
-  var arcs = array<vec4f, 3>(vec4f(0.0), vec4f(0.0), vec4f(0.0));
-  var arc_col = array<vec3f, 3>(vec3f(0.0), vec3f(0.0), vec3f(0.0));
+  // Coloured arcs (value from, to, radii; colour) and up to two red lines.
+  var arcs: array<vec4f, 3>;
+  var arc_col: array<vec3f, 3>;
   var redline = -1e9;
-  // Needles: angle, length, width, tail.
-  var nd = array<vec4f, 3>(vec4f(0.0), vec4f(0.0), vec4f(0.0));
+  var redline2 = -1e9;
+  // Pointers: angle, length, width, tail; and their shapes.
+  var nd: array<vec4f, 3>;
+  var nk: array<f32, 3>;
   var nn = 0;
-  // One more piece of lettering: point in its frame, centre, code, glyphs, height.
-  var tp = uv; var tc = vec2f(9.0); var tcode = 0u; var tlen = 0u; var th = 0.1;
+  // Fixed legends on the face (centre, height), and one more in a frame of its own.
+  var lab: array<Str, 7>;
+  var lab_c: array<vec2f, 7>;
+  var lab_h: array<f32, 7>;
+  var nl = 0;
+  var tp = uv; var tc = vec2f(9.0); var ts = NOSTR; var th = 0.1;
   var hub = true;
+  var lum = 1.0;
   let green = vec3f(0.05, 0.4, 0.08);
+  let yellow = vec3f(0.6, 0.45, 0.02);
+  let red = vec3f(0.6, 0.02, 0.01);
+  let orange = vec3f(0.75, 0.33, 0.02);
   switch id {
-    case 0u: { // airspeed
-      a0 = 0.0; a1 = rad(330.0); vmax = 200.0; tn = 40.0; tper = 4.0;
-      ln = 7.0; lfirst = 40.0; lstep = 20.0; lr = 0.62;
-      // A 172's markings (indicated): white Vso..Vfe, green Vs1..Vno, yellow to Vne.
-      arcs[0] = vec4f(50.0, 129.0, 0.86, 0.95); arc_col[0] = green;
-      arcs[1] = vec4f(129.0, 163.0, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.45, 0.02);
-      arcs[2] = vec4f(45.0, 85.0, 0.79, 0.85); arc_col[2] = vec3f(0.6);
-      redline = 163.0;
+    case 0u: { // airspeed, knots
+      a0 = 0.0; a1 = rad(330.0); vmax = 200.0; tn = 32.0; tper = 2.0; tick_from = 40.0;
+      ln = 9.0; lfirst = 40.0; lstep = 20.0; lr = 0.61; lh = 0.14;
+      // The 172RG's markings (POH fig. 2-2, indicated): white 42-100 (Vso to
+      // full-flap Vfe), green 50-145 (Vs1 to Vno), yellow up to the red line at 164 (Vne).
+      arcs[0] = vec4f(50.0, 145.0, 0.86, 0.95); arc_col[0] = green;
+      arcs[1] = vec4f(145.0, 164.0, 0.86, 0.95); arc_col[1] = yellow;
+      arcs[2] = vec4f(42.0, 100.0, 0.78, 0.85); arc_col[2] = vec3f(0.62);
+      redline = 164.0;
       nd[0] = vec4f(dial(P0.x, 0.0, 200.0, a0, a1), 0.86, 0.035, 0.18); nn = 1;
+      lab[0] = S("KNOTS"); lab_c[0] = vec2f(0.0, 0.3); lab_h[0] = 0.085;
+      lab[1] = S("AIRSPEED"); lab_c[1] = vec2f(0.0, -0.3); lab_h[1] = 0.07;
+      nl = 2;
     }
-    case 2u: { // altimeter: hundreds, thousands, ten thousands, pressure window
+    case 2u: { // altimeter: hundreds, thousands, ten thousands, pressure window, low-altitude flag
       a0 = 0.0; a1 = rad(360.0); vmax = 10.0; tn = 50.0; tper = 5.0;
-      ln = 10.0; lfirst = 0.0; lstep = 1.0; lr = 0.64; lh = 0.17;
+      ln = 10.0; lfirst = 0.0; lstep = 1.0; lr = 0.66; lh = 0.17;
       let alt = P0.y;
-      nd[0] = vec4f(fract(alt / 1000.0) * 6.2831853, 0.8, 0.03, 0.15);
-      nd[1] = vec4f(fract(alt / 10000.0) * 6.2831853, 0.5, 0.06, 0.1);
-      nd[2] = vec4f(fract(alt / 100000.0) * 6.2831853, 0.93, 0.012, 0.0);
+      nd[0] = vec4f(fract(alt / 1000.0) * 6.2831853, 0.84, 0.022, 0.18); nk[0] = 1.0;
+      nd[1] = vec4f(fract(alt / 10000.0) * 6.2831853, 0.52, 0.055, 0.1); nk[1] = 2.0;
+      nd[2] = vec4f(fract(alt / 100000.0) * 6.2831853, 0.95, 0.008, 0.0); nk[2] = 3.0;
       nn = 3;
-      let kb = abs(uv - vec2f(0.52, 0.0)) - vec2f(0.2, 0.07);
+      let kb = abs(uv - vec2f(0.53, 0.0)) - vec2f(0.19, 0.075);
       if (max(kb.x, kb.y) < 0.0) { bg = vec3f(0.0); ln = 0.0; tn = 0.0; }
-      tc = vec2f(0.52, 0.0); tcode = pack(2u, 9u, 9u, 2u, 0u, 0u); tlen = 4u; th = 0.09;
+      tc = vec2f(0.53, 0.0); ts = S("29.92"); th = 0.085;
+      // The striped flag shows below 10,000 ft and is covered by 15,000.
+      let fb = abs(uv - vec2f(0.0, -0.47)) - vec2f(0.12, 0.045);
+      if (max(fb.x, fb.y) < 0.0) {
+        ln = 0.0; tn = 0.0;
+        let x0 = -0.12 + 0.24 * sat((15000.0 - alt) / 5000.0);
+        let stripe = step(0.5, fract((uv.x - uv.y) * 8.0));
+        bg = select(vec3f(0.0), mix(vec3f(0.8), vec3f(0.015), stripe), uv.x < x0);
+      }
+      lab[0] = S("ALT"); lab_c[0] = vec2f(0.0, 0.33); lab_h[0] = 0.1;
+      lab[1] = S("100 FEET"); lab_c[1] = vec2f(0.0, 0.21); lab_h[1] = 0.06;
+      lab[2] = S("MB"); lab_c[2] = vec2f(0.53, -0.13); lab_h[2] = 0.05;
+      lab[3] = S("IN HG"); lab_c[3] = vec2f(0.53, 0.13); lab_h[3] = 0.05;
+      nl = 4;
     }
-    case 5u: { // vertical speed
+    case 5u: { // vertical speed: 0 at nine o'clock, up clockwise
       a0 = rad(-260.0); a1 = rad(80.0); vmin = -2000.0; vmax = 2000.0; tn = 40.0; tper = 5.0;
       ln = 9.0; lfirst = -2000.0; lstep = 500.0; ldiv = 100.0;
       nd[0] = vec4f(dial(P0.z, vmin, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
+      lab[0] = S("UP"); lab_c[0] = vec2f(-0.4, 0.18); lab_h[0] = 0.09;
+      lab[1] = S("DN"); lab_c[1] = vec2f(-0.4, -0.18); lab_h[1] = 0.09;
+      lab[2] = S("VERTICAL SPEED"); lab_c[2] = vec2f(0.1, 0.3); lab_h[2] = 0.055;
+      lab[3] = S("100 FEET PER MIN"); lab_c[3] = vec2f(0.1, -0.3); lab_h[3] = 0.05;
+      nl = 4;
     }
     case 6u: { // tachometer with its hour meter
       a0 = rad(-135.0); a1 = rad(135.0); vmax = 3500.0; tn = 35.0; tper = 5.0;
       ln = 8.0; lfirst = 0.0; lstep = 500.0; ldiv = 100.0;
-      arcs[0] = vec4f(2100.0, 2700.0, 0.86, 0.95); arc_col[0] = green;
+      // Green 2100-2700 on the outer arc (7500 ft and above), 2100-2500 inner (below).
+      arcs[0] = vec4f(2100.0, 2700.0, 0.9, 0.96); arc_col[0] = green;
+      arcs[1] = vec4f(2100.0, 2500.0, 0.82, 0.88); arc_col[1] = green;
       redline = 2700.0;
       nd[0] = vec4f(dial(P2.x, 0.0, vmax, a0, a1), 0.86, 0.035, 0.18); nn = 1;
-      let hb = abs(uv - vec2f(0.0, -0.45)) - vec2f(0.2, 0.065);
-      if (max(hb.x, hb.y) < 0.0) { bg = vec3f(0.0); tn = 0.0; ln = 0.0; }
-      tc = vec2f(0.0, -0.45); tcode = pack(1u, 8u, 3u, 4u, 0u, 0u); tlen = 4u; th = 0.085;
+      let dr = drums(uv - vec2f(0.0, -0.45), G.av[6].z, 5, 0.12, px);
+      if (dr.a > 0.0) { bg = dr.rgb; tn = 0.0; ln = 0.0; }
+      lab[0] = S("RPM"); lab_c[0] = vec2f(0.0, 0.32); lab_h[0] = 0.09;
+      lab[1] = S("×100"); lab_c[1] = vec2f(0.0, 0.2); lab_h[1] = 0.065;
+      lab[2] = S("HOURS"); lab_c[2] = vec2f(0.0, -0.6); lab_h[2] = 0.05;
+      nl = 3;
     }
-    case 7u: { // manifold pressure
-      a0 = rad(-135.0); a1 = rad(135.0); vmin = 10.0; vmax = 35.0; tn = 25.0; tper = 5.0;
-      ln = 6.0; lfirst = 10.0; lstep = 5.0; lh = 0.16;
+    case 7u: { // manifold pressure, with the fuel pressure on its own scale down the right
+      a0 = rad(-150.0); a1 = rad(30.0); vmin = 10.0; vmax = 35.0; tn = 25.0; tper = 5.0;
+      ln = 6.0; lfirst = 10.0; lstep = 5.0; lh = 0.13; lr = 0.62;
       arcs[0] = vec4f(15.0, 25.0, 0.86, 0.95); arc_col[0] = green;
       nd[0] = vec4f(dial(P2.y, vmin, vmax, a0, a1), 0.86, 0.04, 0.18); nn = 1;
+      // 0-10 psi; red lines at 0.5 and 8, green between (POH fig. 2-3). The
+      // engine-driven pump gives a few psi once it turns (the boost pump is off).
+      let fa0 = rad(165.0); let fa1 = rad(75.0);
+      let fp = select(0.0, 3.2 + 1.6 * sat(P2.x / 2700.0), P2.x > 400.0);
+      let fq = vec2f(-uv.x, uv.y);   // the scale runs the other way
+      ink = max(ink, ticks(fq, -fa0, -fa1, 10.0, 5.0, px));
+      let gfp = arc(fq, -dial(8.0, 0.0, 10.0, fa0, fa1), -dial(0.5, 0.0, 10.0, fa0, fa1), 0.86, 0.95, px);
+      let rfp = max(arc(fq, -dial(0.5, 0.0, 10.0, fa0, fa1) - 0.012, -dial(0.5, 0.0, 10.0, fa0, fa1) + 0.012, 0.78, 0.97, px), arc(fq, -dial(8.0, 0.0, 10.0, fa0, fa1) - 0.012, -dial(8.0, 0.0, 10.0, fa0, fa1) + 0.012, 0.78, 0.97, px));
+      col += green * gfp + red * rfp;
+      cov = max(cov, max(gfp, rfp));
+      nd[1] = vec4f(dial(fp, 0.0, 10.0, fa0, fa1), 0.86, 0.03, 0.0); nn = 2;
+      lab[0] = S("MAN PRESS"); lab_c[0] = vec2f(-0.08, 0.3); lab_h[0] = 0.07;
+      lab[1] = S("IN HG"); lab_c[1] = vec2f(-0.08, 0.19); lab_h[1] = 0.06;
+      lab[2] = S("FUEL"); lab_c[2] = vec2f(0.12, -0.3); lab_h[2] = 0.07;
+      lab[3] = S("PSI"); lab_c[3] = vec2f(0.12, -0.41); lab_h[3] = 0.06;
+      lab[4] = S("0"); lab_c[4] = vec2f(sin(fa0), cos(fa0)) * 0.64; lab_h[4] = 0.11;
+      lab[5] = S("10"); lab_c[5] = vec2f(sin(fa1), cos(fa1)) * 0.62; lab_h[5] = 0.11;
+      nl = 6;
     }
-    case 8u, 9u, 10u, 11u, 12u, 13u, 16u, 18u: { // small engine gauges, dial low on the face
+    case 8u, 9u, 10u, 11u, 12u, 13u, 16u, 18u: { // small engine gauges: the scale across the top, the pivot low
       a0 = rad(-60.0); a1 = rad(60.0); tn = 10.0; tper = 5.0;
       q = (uv + vec2f(0.0, 0.35)) * 0.78;
+      lr = 0.64; lh = 0.15;
       var v = 0.0; var g0 = 0.0; var g1 = 0.0;
-      if (id == 8u) { v = P2.z; vmax = 26.0; g0 = 2.0; g1 = 26.0; }
-      if (id == 9u) { v = P2.w; vmax = 26.0; g0 = 2.0; g1 = 26.0; }
-      if (id == 10u) { v = P3.x; vmin = 100.0; vmax = 250.0; g0 = 100.0; g1 = 240.0; }
-      if (id == 11u) { v = P3.y; vmax = 115.0; g0 = 60.0; g1 = 90.0; redline = 114.0; }
-      if (id == 12u) { v = P3.w; vmin = -60.0; vmax = 60.0; g0 = -5.0; g1 = 60.0; }
-      if (id == 13u) { v = P4.x; vmin = 3.0; vmax = 7.0; g0 = 4.5; g1 = 5.5; }
-      if (id == 16u) { v = P3.z; g0 = 0.5; g1 = 0.8; }
-      if (id == 18u) { v = P3.x * 1.6 + 30.0; vmin = 200.0; vmax = 500.0; g0 = 200.0; g1 = 460.0; }
-      arcs[0] = vec4f(g0, g1, 0.86, 0.95); arc_col[0] = green;
-      if (id == 8u || id == 9u) {
-        arcs[1] = vec4f(vmin, 2.0, 0.86, 0.95); arc_col[1] = vec3f(0.6, 0.02, 0.01);
-        tc = vec2f(-0.55, 0.35); tcode = 0u; tlen = 1u; th = 0.16;
+      lab_c[0] = vec2f(0.0, 0.06); lab_h[0] = 0.12;
+      lab_c[1] = vec2f(0.0, -0.13); lab_h[1] = 0.1;
+      nl = 2;
+      switch id {
+        case 8u, 9u: { // fuel quantity: 31 gallons usable a side; 2 more unusable below E (the red line)
+          v = select(P2.w, P2.z, id == 8u); vmax = 31.0; tn = 4.0; tper = 1.0;
+          redline = 0.0;
+          lab[0] = pick(S("R FUEL"), S("L FUEL"), id == 8u); lab[1] = S("U.S. GAL");
+          let e = vec2f(sin(a0), cos(a0)) * 0.66 / 0.78 - vec2f(0.0, 0.35);
+          lab[2] = S("E"); lab_c[2] = e; lab_h[2] = 0.17;
+          lab[3] = S("F"); lab_c[3] = vec2f(-e.x, e.y); lab_h[3] = 0.17;
+          lab[4] = S("1/2"); lab_c[4] = vec2f(0.0, 0.66 / 0.78 - 0.35); lab_h[4] = 0.12;
+          nl = 5;
+        }
+        case 10u: { // oil temperature: green 100-245, red line 245
+          v = P3.x; vmin = 75.0; vmax = 250.0; g0 = 100.0; g1 = 245.0; redline = 245.0;
+          ln = 2.0; lfirst = 100.0; lstep = 150.0;
+          lab[0] = S("OIL TEMP"); lab[1] = S("°F");
+        }
+        case 11u: { // oil pressure: red lines 25 and 100, green 60-90
+          v = P3.y; vmax = 115.0; g0 = 60.0; g1 = 90.0; redline = 25.0; redline2 = 100.0;
+          ln = 2.0; lfirst = 0.0; lstep = 100.0;
+          lab[0] = S("OIL PRESS"); lab[1] = S("PSI");
+        }
+        case 12u: { // ammeter: charging to the right
+          v = P3.w; vmin = -60.0; vmax = 60.0;
+          ln = 3.0; lfirst = -60.0; lstep = 60.0;
+          lab[0] = S("AMPS"); lab[1] = NOSTR;
+          lab[2] = S("-"); lab_c[2] = vec2f(-0.42, 0.25); lab_h[2] = 0.12;
+          lab[3] = S("+"); lab_c[3] = vec2f(0.42, 0.25); lab_h[3] = 0.12;
+          nl = 4;
+        }
+        case 13u: { // suction: green 4.5-5.4
+          v = P4.x; vmin = 3.0; vmax = 7.0; g0 = 4.5; g1 = 5.4;
+          ln = 3.0; lfirst = 3.0; lstep = 2.0;
+          lab[0] = S("SUCTION"); lab[1] = S("IN HG");
+        }
+        case 16u: { // exhaust gas temperature: no figures, a reference pointer to lean against
+          v = P3.z;
+          let rf = needle(q, dial(0.72, 0.0, 1.0, a0, a1), 0.92, 0.022, 0.0, px);
+          col += red * rf;
+          cov = max(cov, rf);
+          lab[0] = S("EGT"); lab[1] = S("°F");
+        }
+        default: { // cylinder head temperature: green 200-500, red line 500
+          v = P3.x * 1.6 + 30.0; vmin = 100.0; vmax = 500.0; g0 = 200.0; g1 = 500.0; redline = 500.0;
+          ln = 3.0; lfirst = 100.0; lstep = 200.0;
+          lab[0] = S("CYL HEAD"); lab[1] = S("°F");
+        }
       }
+      if (g1 > g0) { arcs[0] = vec4f(g0, g1, 0.86, 0.95); arc_col[0] = green; }
       nd[0] = vec4f(dial(v, vmin, vmax, a0, a1), 0.9, 0.05, 0.0); nn = 1;
       ndl = 1.0 - smoothstep(0.06 - px, 0.06 + px, length(q));
       hub = false;
@@ -673,7 +774,7 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       nd[1] = vec4f(fract(t / 3600.0) * 6.2831853, 0.8, 0.035, 0.1);
       nn = 2;
       let sec = needle(uv, floor(t) * 0.10471976, 0.9, 0.012, 0.2, px);
-      col = vec3f(0.6, 0.05, 0.02) * sec;
+      col = red * sec;
       cov = sec;
     }
     case 1u: { // attitude indicator
@@ -681,26 +782,45 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       let pitch = P1.x;
       let qq = rot2(uv, roll);
       let hz = -pitch * 0.028;
-      bg = mix(vec3f(0.2, 0.09, 0.03), vec3f(0.06, 0.2, 0.5), smoothstep(hz - px, hz + px, qq.y));
+      let sky = vec3f(0.06, 0.2, 0.5);
+      let earth = vec3f(0.2, 0.09, 0.03);
       if (r < 0.74) {
-        ink = 1.0 - smoothstep(0.0, px * 1.5, abs(qq.y - hz) - 0.01);
+        bg = mix(earth, sky, smoothstep(hz - px, hz + px, qq.y));
+        ink = 1.0 - smoothstep(0.0, px * 1.5, abs(qq.y - hz) - 0.011);
+        // The pitch ladder every 5 degrees, longer and numbered at 10 and 20.
         let k = clamp(round((qq.y - hz) / 0.14), -4.0, 4.0);
-        let w = select(0.1, 0.2, abs(k - round(k / 2.0) * 2.0) < 0.5);
+        let ten = abs(k - round(k / 2.0) * 2.0) < 0.5;
+        let w = select(0.08, 0.19, ten);
         let m = (1.0 - smoothstep(0.0, px, abs(qq.y - hz - k * 0.14) - 0.008)) * step(abs(qq.x), w) * step(0.5, abs(k));
         ink = max(ink, m);
+        if (ten && abs(k) > 0.5) { tp = qq; tc = vec2f(select(-0.29, 0.29, qq.x > 0.0), hz + k * 0.14); ts = num_str(u32(abs(k) * 5.0 + 0.5)); th = 0.075; }
       } else {
-        // Bank scale on the rotating ring: 10, 20, 30, 45, 60, 90 degrees.
-        let a = abs(ang_of(qq)) * 57.29578;
+        // The ring turns with the horizon behind the fixed bank scale.
+        bg = mix(earth, sky, step(0.0, qq.y)) * 0.85;
+        // Bank scale on the case: 10, 20, 30, 60 and 90 degrees, a dot at 45.
+        let a = abs(ang_of(uv)) * 57.29578;
         let mk = select(select(select(round(a / 10.0) * 10.0, 45.0, a > 37.5 && a < 52.5), 60.0, a >= 52.5 && a < 75.0), 90.0, a >= 75.0);
         let d = abs(a - mk) * 0.017453 * r;
-        let len = select(0.1, 0.18, mk == 30.0 || mk == 60.0 || mk == 90.0);
-        ink = (1.0 - smoothstep(0.012, 0.012 + px, d)) * step(0.97 - len, r) * step(mk, 90.5) * select(0.0, 1.0, mk != 40.0 && mk != 50.0 && mk != 70.0 && mk != 80.0);
+        let len = select(0.07, 0.14, mk == 30.0 || mk == 60.0 || mk == 90.0);
+        let keep = select(0.0, 1.0, mk != 40.0 && mk != 50.0 && mk != 70.0 && mk != 80.0 && mk != 0.0);
+        var mark = (1.0 - smoothstep(0.012, 0.012 + px, d)) * step(0.97 - len, r) * step(mk, 90.5) * keep * select(1.0, 0.0, mk == 45.0);
+        mark = max(mark, (1.0 - smoothstep(0.022, 0.022 + px, length(uv - vec2f(sin(rad(45.0)), cos(rad(45.0))) * vec2f(sign(uv.x), 1.0) * 0.9))) * step(0.0, uv.y));
+        ink = mark * step(0.0, uv.y + 0.2);
+        // The sky pointer on the ring, pointing up at the scale.
+        let sp = step(abs(qq.x), (0.86 - qq.y) * 0.45) * step(0.75, qq.y) * step(qq.y, 0.86);
+        ink = max(ink, sp);
       }
-      let tri = step(abs(uv.x), (0.74 - uv.y) * 0.5) * step(0.62, uv.y) * step(uv.y, 0.74);
-      let wing = (1.0 - smoothstep(0.0, px, abs(uv.y) - 0.022)) * step(0.16, abs(uv.x)) * step(abs(uv.x), 0.5);
-      let fixed_ = max(max(tri, wing), 1.0 - smoothstep(0.04, 0.04 + px, r));
-      col = vec3f(0.75, 0.35, 0.02) * fixed_;
-      cov = fixed_;
+      // The fixed zero index at the top of the case.
+      let zi = step(abs(uv.x), (uv.y - 0.88) * 0.5) * step(uv.y, 0.98);
+      // The miniature aeroplane: bars stepping down to a centre dot, on a pylon.
+      let ax = abs(uv.x);
+      let bar = (1.0 - smoothstep(0.0, px, abs(uv.y) - 0.02)) * step(0.2, ax) * step(ax, 0.52);
+      let slope = (1.0 - smoothstep(0.0, px, seg_d(vec2f(ax, uv.y), vec2f(0.2, 0.0), vec2f(0.08, -0.05)) - 0.018));
+      let dot_ = 1.0 - smoothstep(0.03, 0.03 + px, length(uv));
+      let plane = max(max(bar, slope), max(dot_, zi));
+      let pylon = step(ax, (-0.08 - uv.y) * 0.16 + 0.01) * step(uv.y, -0.08) * step(-0.74, uv.y);
+      col = orange * plane + vec3f(0.03) * pylon * (1.0 - plane);
+      cov = max(plane, pylon);
       hub = false;
     }
     case 4u: { // heading indicator: the card turns under a fixed lubber line
@@ -711,12 +831,22 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       let a = k * rad(30.0) - hdg;
       tp = rot2(uv - vec2f(sin(a), cos(a)) * 0.6, a);
       tc = vec2f(0.0);
-      let cc = card_code(i32(k));
-      tcode = cc.x; tlen = cc.y; th = 0.17;
+      ts = card_code(i32(k)); th = 0.17;
+      // The heading bug: an orange notched block on the edge of the card.
+      let bq = rot2(q, rad(G.av[7].w));
+      let bd = abs(ang_of(bq)) * r;
+      let bug = step(bd, 0.075) * step(0.84, r) * step(r, 0.97) * (1.0 - step(bd, 0.022) * step(0.9, r));
+      // The lubber line, the index marks every 45 degrees round the case, the aeroplane.
       let lub = step(abs(uv.x), (0.98 - uv.y) * 0.4) * step(0.8, uv.y);
-      let plane = max((1.0 - smoothstep(0.0, px, abs(uv.x) - 0.02)) * step(abs(uv.y + 0.05), 0.3), (1.0 - smoothstep(0.0, px, abs(uv.y - 0.05) - 0.02)) * step(abs(uv.x), 0.25));
-      col = vec3f(0.75, 0.35, 0.02) * lub + vec3f(0.6) * plane;
-      cov = max(lub, plane);
+      let a45 = abs(wrapa(ang_of(uv) - round(ang_of(uv) / rad(45.0)) * rad(45.0))) * r;
+      let idx = step(a45, (r - 0.9) * 0.4) * step(0.9, r) * step(0.2, abs(ang_of(uv)));
+      let ax = abs(uv.x);
+      let wing = step(abs(uv.y - 0.06 + ax * 0.12), 0.028) * step(ax, 0.3);
+      let fus = (1.0 - smoothstep(0.0, px, seg_d(uv, vec2f(0.0, -0.3), vec2f(0.0, 0.22)) - 0.028));
+      let tail = step(abs(uv.y + 0.27 + ax * 0.1), 0.02) * step(ax, 0.12);
+      let plane = max(max(wing, fus), tail);
+      col = orange * max(lub, bug) + vec3f(0.65) * max(plane, idx);
+      cov = max(max(lub, bug), max(plane, idx));
       hub = false;
     }
     case 3u: { // turn coordinator
@@ -736,19 +866,61 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
         let ball = 1.0 - smoothstep(0.075 - px, 0.075 + px, length(tube - vec2f(clamp(P1.w, -1.0, 1.0) * 0.32, 0.0)));
         bg = mix(vec3f(0.45, 0.45, 0.42), vec3f(0.01), max(ball, lines));
       }
+      lab[0] = S("L"); lab_c[0] = vec2f(-0.56, -0.33); lab_h[0] = 0.12;
+      lab[1] = S("R"); lab_c[1] = vec2f(0.56, -0.33); lab_h[1] = 0.12;
+      lab[2] = S("2 MIN"); lab_c[2] = vec2f(0.0, -0.34); lab_h[2] = 0.07;
+      lab[3] = S("TURN COORDINATOR"); lab_c[3] = vec2f(0.0, 0.47); lab_h[3] = 0.06;
+      lab[4] = S("D.C. ELEC."); lab_c[4] = vec2f(0.0, 0.35); lab_h[4] = 0.05;
+      lab[5] = S("NO PITCH"); lab_c[5] = vec2f(0.0, -0.71); lab_h[5] = 0.05;
+      lab[6] = S("INFORMATION"); lab_c[6] = vec2f(0.0, -0.8); lab_h[6] = 0.05;
+      nl = 7;
       hub = false;
     }
-    case 15u: { // VOR / CDI with the OBS card and a NAV flag
-      a0 = 0.0; a1 = rad(360.0); tn = 72.0; tper = 2.0;
-      if (r < 0.8) { tn = 0.0; }
-      let dev = sin(G.time.x * 0.07) * 0.25;
-      ndl = (1.0 - smoothstep(0.0, px, abs(uv.x - dev) - 0.018)) * step(abs(uv.y), 0.6);
-      let k = clamp(round(uv.x / 0.13), -4.0, 4.0);
-      ink = (1.0 - smoothstep(0.022, 0.022 + px, length(uv - vec2f(k * 0.13, 0.0)))) * step(0.5, abs(k));
-      let flag = step(abs(uv.x - 0.35), 0.1) * step(abs(uv.y - 0.35), 0.06);
-      col = vec3f(0.6, 0.02, 0.01) * flag;
-      cov = flag;
-      tc = vec2f(0.0, 0.66); tcode = pack(0u, 9u, 0u, 0u, 0u, 0u); tlen = 3u; th = 0.15;
+    case 15u, 21u: { // VOR/LOC/GS indicator driven by the GPS (15), plain VOR indicator (21)
+      let gps = id == 15u;
+      let crs = select(G.av[7].y, G.av[7].x, gps);
+      // The OBS card turns so the selected course sits under the index at the top.
+      q = rot2(uv, -rad(crs));
+      if (r > 0.74) {
+        a0 = 0.0; a1 = rad(360.0); tn = 72.0; tper = 2.0;
+        let k = round((ang_of(uv) + rad(crs)) / rad(30.0));
+        let a = k * rad(30.0) - rad(crs);
+        tp = rot2(uv - vec2f(sin(a), cos(a)) * 0.6, a);
+        tc = vec2f(0.0); ts = num_str(u32((i32(k) % 12 + 12) % 12) * 3u); th = 0.15;
+      }
+      let idx = step(abs(uv.x), (uv.y - 0.6) * 0.45) * step(uv.y, 0.74);
+      let rcp = step(abs(uv.x), (-uv.y - 0.64) * 0.35) * step(-0.74, uv.y);
+      // Five dots each way for the course (and the glideslope), a ring in the middle.
+      let k = clamp(round(uv.x / 0.12), -5.0, 5.0);
+      var dots = (1.0 - smoothstep(0.02, 0.02 + px, length(uv - vec2f(k * 0.12, 0.0)))) * step(0.5, abs(k));
+      dots = max(dots, 1.0 - smoothstep(0.0, px, abs(r - 0.06) - 0.012));
+      // The course needle: deflected to the side the course lies (full scale 5 dots).
+      var dev = 0.0;
+      if (gps) { dev = clamp(-G.av[2].x / max(G.av[2].y, 1e-3), -1.1, 1.1) * 0.6; }
+      ndl = (1.0 - smoothstep(0.0, px, abs(uv.x - dev) - 0.016)) * step(abs(uv.y), 0.62);
+      // A flag window: TO (white triangle) from the GPS; blank with no station.
+      let tfb = abs(uv - vec2f(0.33, 0.24)) - vec2f(0.09, 0.07);
+      var flags = 0.0;
+      var fcol = vec3f(0.0);
+      if (max(tfb.x, tfb.y) < 0.0) {
+        bg = vec3f(0.0);
+        if (gps) { ink = max(ink, step(abs(uv.x - 0.33), (0.3 - uv.y) * 0.75) * step(0.19, uv.y)); }
+      }
+      if (gps) {
+        let k2 = clamp(round(uv.y / 0.12), -5.0, 5.0);
+        dots = max(dots, (1.0 - smoothstep(0.02, 0.02 + px, length(uv - vec2f(0.0, k2 * 0.12)))) * step(0.5, abs(k2)));
+        // The glideslope needle, parked, and its flag: there is no glideslope to fly.
+        ndl = max(ndl, (1.0 - smoothstep(0.0, px, abs(uv.y) - 0.014)) * step(abs(uv.x), 0.62));
+        let gb = abs(uv - vec2f(0.36, -0.24)) - vec2f(0.11, 0.065);
+        if (max(gb.x, gb.y) < 0.0) { flags = 1.0; tp = uv; tc = vec2f(0.36, -0.24); ts = S("GS"); th = 0.08; }
+      } else {
+        // No station tuned in range: the NAV flag is out and the needle sits in the middle.
+        let nb = abs(uv - vec2f(-0.33, 0.24)) - vec2f(0.13, 0.065);
+        if (max(nb.x, nb.y) < 0.0) { flags = 1.0; tp = uv; tc = vec2f(-0.33, 0.24); ts = S("NAV"); th = 0.08; }
+      }
+      ink = max(ink, dots);
+      col = red * flags + orange * max(idx, rcp);
+      cov = max(flags, max(idx, rcp));
     }
     case 17u: { // magnetic compass: a card seen edge-on through a window
       let hdg = O.params[5].x % 1000.0;
@@ -758,10 +930,9 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       ink = (1.0 - smoothstep(0.008, 0.008 + px, abs(x - k * 5.0) / 32.0)) * step(select(0.3, 0.05, major), uv.y) * step(uv.y, 0.7);
       let kl = round(x / 30.0);
       tc = vec2f((kl * 30.0 - hdg) / 32.0, -0.35);
-      let cc = card_code(i32(kl));
-      tcode = cc.x; tlen = cc.y; th = 0.5;
+      ts = card_code(i32(kl)); th = 0.5;
       let lub = 1.0 - smoothstep(0.0, px, abs(uv.x) - 0.02);
-      col = vec3f(0.6, 0.05, 0.02) * lub;
+      col = red * lub;
       cov = lub;
       bg = vec3f(0.02, 0.02, 0.022) * (1.0 - 0.4 * uv.y * uv.y);
       hub = false;
@@ -771,18 +942,42 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       ln = 5.0; lfirst = -40.0; lstep = 20.0; lr = 0.58; lh = 0.2;
       arcs[0] = vec4f(-40.0, 0.0, 0.88, 0.95); arc_col[0] = vec3f(0.05, 0.15, 0.5);
       nd[0] = vec4f(dial(15.0 - 1.98 * P0.y / 1000.0, vmin, vmax, a0, a1), 0.84, 0.045, 0.15); nn = 1;
+      lab[0] = S("°C"); lab_c[0] = vec2f(0.0, -0.38); lab_h[0] = 0.17;
+      nl = 1;
     }
-    case 19u: { // fuel selector plate
-      let arrow = step(abs(uv.x), (0.8 - uv.y) * 0.35) * step(-0.2, uv.y);
-      ink = max(arrow, 1.0 - smoothstep(0.0, px, abs(r - 0.85) - 0.02));
-      tp = vec2f(abs(uv.x), uv.y); tc = vec2f(0.6, -0.1); tcode = select(2u, 1u, uv.x < 0.0); tlen = 1u; th = 0.22;
+    case 19u: { // fuel selector plate (forward is up)
+      let arms = max(step(abs(uv.x), 0.035) * step(0.15, abs(uv.y)) * step(abs(uv.y), 0.4), step(abs(uv.y), 0.035) * step(0.15, abs(uv.x)) * step(abs(uv.x), 0.3));
+      ink = max(arms, 1.0 - smoothstep(0.0, px, abs(r - 0.9) - 0.015));
+      lab[0] = S("BOTH"); lab_c[0] = vec2f(0.0, 0.62); lab_h[0] = 0.15;
+      lab[1] = S("LEFT"); lab_c[1] = vec2f(-0.56, 0.12); lab_h[1] = 0.13;
+      lab[2] = S("RIGHT"); lab_c[2] = vec2f(0.56, 0.12); lab_h[2] = 0.13;
+      lab[3] = S("31 GAL"); lab_c[3] = vec2f(-0.56, -0.08); lab_h[3] = 0.07;
+      lab[4] = S("31 GAL"); lab_c[4] = vec2f(0.56, -0.08); lab_h[4] = 0.07;
+      lab[5] = S("62 GAL"); lab_c[5] = vec2f(0.0, 0.45); lab_h[5] = 0.07;
+      nl = 6;
+      let off = label(uv, vec2f(0.0, -0.6), S("OFF"), 0.15, px);
+      col = red * off;
+      cov = off;
       hub = false;
+      lum = 0.0;
+    }
+    case 22u: { // the flight hour recorder: a counter run by the oil pressure switch
+      bg = vec3f(0.02);
+      let dr = drums(uv - vec2f(0.0, 0.08), G.av[6].y, 5, 0.26, px);
+      if (dr.a > 0.0) { bg = dr.rgb; }
+      lab[0] = S("HOURS"); lab_c[0] = vec2f(0.0, -0.36); lab_h[0] = 0.14;
+      lab[1] = S("1/10"); lab_c[1] = vec2f(0.38, 0.33); lab_h[1] = 0.08;
+      nl = 2;
+      hub = false;
+      lum = 0.0;
     }
     default: {}
   }
   // The dial, drawn once whatever the instrument.
   if (tn > 0.0) {
-    ink = max(ink, ticks(q, a0, a1, tn, tper, px));
+    var ta0 = a0;
+    if (tick_from > -1e8) { ta0 = dial(tick_from, vmin, vmax, a0, a1); }
+    ink = max(ink, ticks(q, ta0, a1, tn, tper, px));
     for (var i = 0; i < 3; i++) {
       if (arcs[i].x != arcs[i].y) {
         let m = arc(q, dial(arcs[i].x, vmin, vmax, a0, a1), dial(arcs[i].y, vmin, vmax, a0, a1), arcs[i].z, arcs[i].w, px);
@@ -790,16 +985,19 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
         cov = max(cov, m);
       }
     }
-    if (redline > -1e8) {
-      let m = arc(q, dial(redline, vmin, vmax, a0, a1) - 0.012, dial(redline, vmin, vmax, a0, a1) + 0.012, 0.78, 0.97, px);
-      col += vec3f(0.6, 0.02, 0.01) * m;
-      cov = max(cov, m);
+    for (var i = 0; i < 2; i++) {
+      let rl = select(redline, redline2, i == 1);
+      if (rl > -1e8) {
+        let m = arc(q, dial(rl, vmin, vmax, a0, a1) - 0.014, dial(rl, vmin, vmax, a0, a1) + 0.014, 0.78, 0.97, px);
+        col += red * m;
+        cov = max(cov, m);
+      }
     }
   }
   for (var i = 0; i < nn; i++) {
-    ndl = max(ndl, needle(q, nd[i].x, nd[i].y, nd[i].z, nd[i].w, px));
+    ndl = max(ndl, pointer(q, nd[i].x, nd[i].y, nd[i].z, nd[i].w, nk[i], px));
   }
-  // Lettering: the nearest number round the dial, or the instrument's own.
+  // Lettering: the nearest number round the dial, the instrument's own legends.
   if (ln > 0.0) {
     let ang = unwrap(ang_of(q), min(a0, a1) - 0.3);
     let x = vmin + (ang - a0) / (a1 - a0) * (vmax - vmin);
@@ -808,11 +1006,13 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
     let a = a0 + (v - vmin) / (vmax - vmin) * (a1 - a0);
     let c = vec2f(sin(a), cos(a)) * lr;
     if (length(q - c) < length(tp - tc)) {
-      let nc = num_code(u32(round(abs(v) / ldiv)));
-      tp = q; tc = c; tcode = nc.x; tlen = nc.y; th = lh;
+      tp = q; tc = c; ts = num_str(u32(round(abs(v) / ldiv))); th = lh;
     }
   }
-  if (tlen > 0u) { ink = max(ink, label_code(tp, tc, tcode, tlen, th, px)); }
+  if (ts.n > 0u) { ink = max(ink, label(tp, tc, ts, th, px)); }
+  for (var i = 0; i < nl; i++) {
+    if (lab[i].n > 0u) { ink = max(ink, label(uv, lab_c[i], lab[i], lab_h[i], px)); }
+  }
   if (hub) {
     let hb = 1.0 - smoothstep(0.075 - px, 0.075 + px, r);
     ndl = ndl * (1.0 - hb);
@@ -823,50 +1023,193 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
   c = mix(c, vec3f(0.78, 0.78, 0.74), ink * (1.0 - cov * 0.5));
   c = mix(c, vec3f(0.82, 0.82, 0.78), ndl);
   c *= 1.0 - 0.6 * smoothstep(0.8, 1.0, r) * step(r, 1.01) * select(1.0, 0.0, id == 17u);
-  return vec4f(c, max(ink, ndl) * 0.8 + cov * 0.2);
+  return vec4f(c, (max(ink, ndl) * 0.8 + cov * 0.2) * lum);
 }
 
-// Radio readouts (emissive): up to two strings per display.
-fn display(id: u32, uv: vec2f, px: f32) -> vec3f {
-  var size = vec2f(0.048, 0.0085);
-  var c0 = vec2f(9.0); var k0 = 0u; var n0 = 0u; var h0 = 0.0105; var col0 = vec3f(0.0);
-  var c1 = vec2f(9.0); var k1 = 0u; var n1 = 0u; var h1 = 0.0105; var col1 = vec3f(0.0);
-  var bg = vec3f(0.0);
-  switch id {
-    case 0u: { // nav-com: active and standby
-      c0 = vec2f(-0.023, 0.0); k0 = pack(1u, 2u, 2u, 14u, 8u, 0u); n0 = 6u; col0 = vec3f(0.35, 1.0, 0.45);
-      c1 = vec2f(0.024, 0.0); k1 = pack(1u, 2u, 1u, 14u, 5u, 0u); n1 = 6u; col1 = vec3f(0.2, 0.55, 0.25);
-    }
-    case 1u: { // autopilot altitude
-      c0 = vec2f(0.015, 0.0); k0 = pack(4u, 5u, 0u, 0u, 0u, 0u); n0 = 4u; col0 = vec3f(1.0, 0.55, 0.1);
-    }
-    case 2u: { // transponder: code and pressure altitude
-      c0 = vec2f(0.012, 0.0); k0 = pack(1u, 2u, 0u, 0u, 0u, 0u); n0 = 4u; col0 = vec3f(1.0, 0.55, 0.1);
-      let a = num_code(u32(max(O.params[0].y, 0.0) / 100.0));
-      c1 = vec2f(-0.025, 0.0); k1 = a.x; n1 = a.y; h1 = 0.007; col1 = vec3f(0.6, 0.33, 0.06);
-    }
-    case 3u: { // GPS: a heading-up moving map, ground speed in the corner
-      size = vec2f(0.052, 0.027);
-      let m = rot2(uv * vec2f(1.0, 0.52), -rad(O.params[0].w));
-      let land = nz(vec3f(m * 0.3, 0.37)).g;
-      bg = mix(vec3f(0.02, 0.05, 0.14), vec3f(0.12, 0.2, 0.08), smoothstep(0.45, 0.5, land));
-      bg = mix(bg, vec3f(0.9, 0.1, 0.8), (1.0 - smoothstep(0.0, px * 60.0, abs(uv.x) - 0.012)) * step(0.0, uv.y));
-      bg = mix(bg, vec3f(1.0), step(abs(uv.x), (0.12 - uv.y) * 0.6) * step(-0.12, uv.y));
-      bg = mix(bg, vec3f(0.0), step(0.78, uv.y));
-      let gs = num_code(u32(O.params[0].x));
-      c0 = vec2f(-0.04, 0.021); k0 = gs.x; n0 = gs.y; h0 = 0.006; col0 = vec3f(1.0);
-    }
-    case 5u: { // hour meter
-      size = vec2f(0.021, 0.0065);
-      c0 = vec2f(0.0); k0 = pack(1u, 8u, 3u, 4u, 14u, 6u); n0 = 6u; h0 = 0.008; col0 = vec3f(0.9);
-    }
-    default: {}
+// ---------------------------------------------------------------- avionics
+// The radio stack's displays. Each is drawn in its own window with q in
+// metres from the window's middle (half sizes as cabin.rs builds them); the
+// data come in G.av (see common.wgsl).
+
+const KX_COM_HALF = vec2f(0.0285, 0.0062);
+const KX_NAV_HALF = vec2f(0.0235, 0.0062);
+const XPDR_HALF = vec2f(0.048, 0.0062);
+const AP_HALF = vec2f(0.046, 0.0062);
+const GNS_HALF = vec2f(0.0475, 0.0215);
+
+fn box(q: vec2f, c: vec2f, h: vec2f) -> f32 { let d = abs(q - c) - h; return max(d.x, d.y); }
+fn hline(d: f32, w: f32, px: f32) -> f32 { return 1.0 - smoothstep(w * 0.5 - px * 0.5, w * 0.5 + px * 0.5, abs(d)); }
+
+// Nav-com, gas-discharge digits: COMM active (USE) and standby (STBY) with T
+// or R between them, or the NAV pair.
+fn disp_kx155(q: vec2f, px: f32, com: bool) -> vec3f {
+  let o = vec3f(1.0, 0.36, 0.05);
+  let H = select(KX_NAV_HALF, KX_COM_HALF, com);
+  let h = 0.0048;
+  var t = 0.0;
+  if (com) {
+    t = lettering(q, vec2f(-H.x + 0.0008, 0.0), freq_str(G.av[4].x, 3u), h, 0.0, 0.2, px);
+    t = max(t, lettering(q, vec2f(H.x - 0.0008, 0.0), freq_str(G.av[4].y, 3u), h, 1.0, 0.2, px));
+    // R while a signal holds the squelch open (the frequency is busy now and then).
+    let busy = fract(sin(floor(G.time.x / 2.7) * 12.9898) * 43758.55) > 0.62;
+    if (busy || G.av[6].w > 0.5) { t = max(t, lettering(q, vec2f(0.0, 0.0), pick(S("R"), S("T"), G.av[6].w > 0.5), 0.0032, 0.5, 0.2, px)); }
+  } else {
+    t = lettering(q, vec2f(-H.x + 0.0008, 0.0), freq_str(G.av[4].z, 2u), h, 0.0, 0.2, px);
+    t = max(t, lettering(q, vec2f(H.x - 0.0008, 0.0), freq_str(G.av[4].w, 2u), h, 1.0, 0.2, px));
   }
-  let q = uv * size;
-  var c = bg;
-  if (n0 > 0u) { c = mix(c, col0, label_code(q, c0, k0, n0, h0, px)); }
-  if (n1 > 0u) { c = mix(c, col1, label_code(q, c1, k1, n1, h1, px)); }
-  return c;
+  return o * t + vec3f(0.012, 0.004, 0.002);
+}
+
+// Transponder, gas plasma: pressure altitude (in ALT), mode, reply light, code.
+fn disp_kt76(q: vec2f, px: f32) -> vec3f {
+  let o = vec3f(1.0, 0.42, 0.06);
+  let A = G.av[5];
+  let mode = u32(A.y + 0.5);
+  if (mode == 0u) { return vec3f(0.0); }
+  var t = lettering(q, vec2f(XPDR_HALF.x - 0.001, 0.0), str_num(NOSTR, u32(A.x), 4u), 0.0052, 1.0, 0.2, px);
+  if (mode == 3u) {
+    t = max(t, lettering(q, vec2f(-XPDR_HALF.x + 0.001, 0.0012), S("FL"), 0.0026, 0.0, 0.2, px));
+    t = max(t, lettering(q, vec2f(-XPDR_HALF.x + 0.0058, 0.0), str_num(NOSTR, u32(clamp(A.z / 100.0, 0.0, 999.0) + 0.5), 3u), 0.0052, 0.0, 0.2, px));
+  }
+  t = max(t, lettering(q, vec2f(0.004, 0.0018), pick(pick(S("ON"), S("ALT"), mode == 3u), S("SBY"), mode == 1u), 0.0026, 0.5, 0.2, px));
+  if (A.w > 0.5) { t = max(t, lettering(q, vec2f(0.004, -0.0022), S("R"), 0.0026, 0.5, 0.2, px)); }
+  return o * t + vec3f(0.01, 0.004, 0.002);
+}
+
+// Autopilot, on and disengaged: no modes, just the altitude selected.
+fn disp_kap140(q: vec2f, px: f32) -> vec3f {
+  let c = vec3f(0.55, 0.6, 0.55);
+  let alt = u32(max(G.av[6].x, 0.0));
+  var s = NOSTR;
+  if (alt >= 1000u) { s = str_put(str_num(NOSTR, alt / 1000u, 1u), G(',')); s = str_num(s, alt % 1000u, 3u); } else { s = num_str(alt); }
+  var t = lettering(q, vec2f(AP_HALF.x - 0.0068, 0.0), s, 0.0048, 1.0, 0.18, px);
+  t = max(t, lettering(q, vec2f(AP_HALF.x - 0.0008, -0.0012), S("FT"), 0.0026, 1.0, 0.18, px));
+  return c * t + vec3f(0.004, 0.005, 0.005);
+}
+
+// Track-up map coordinates (nm) of a point east, north of the aircraft (nm).
+fn track_up(en: vec2f, trk: f32) -> vec2f {
+  let c = cos(trk);
+  let s = sin(trk);
+  return vec2f(en.x * c - en.y * s, en.x * s + en.y * c);
+}
+
+// GPS / nav / com: the COM and VLOC windows down the left quarter, the map
+// page of the NAV group, the annunciator bar along the bottom.
+fn disp_gns(q: vec2f, px: f32) -> vec3f {
+  let H = GNS_HALF;
+  let white = vec3f(0.9);
+  let cyan = vec3f(0.1, 0.8, 0.95);
+  let green = vec3f(0.15, 0.9, 0.3);
+  let magenta = vec3f(0.95, 0.2, 0.9);
+  let rule = vec3f(0.3, 0.42, 0.5);
+  let lx = -H.x + 0.54 * H.x;           // the COM/VLOC column's right edge
+  let fx = H.x - 0.0175;                // the data fields' left edge
+  let by = -H.y + 0.0062;               // the annunciator bar's top
+  let lw = max(px, 0.00016);
+  var c = vec3f(0.0);
+  // Rules between the windows.
+  var ru = hline(q.y - by, lw, px);
+  ru = max(ru, hline(q.x - lx, lw, px) * step(by, q.y));
+  ru = max(ru, hline(q.y - 0.0047, lw, px) * step(q.x, lx));
+  c = mix(c, rule, ru);
+  if (q.y < by) {
+    // CDI source, flight phase; the page group and its pages (the second, the map, shown).
+    let y = (by - H.y) * 0.5;
+    var t = lettering(q, vec2f(-H.x + 0.0016, y), S("GPS"), 0.0026, 0.0, 0.17, px);
+    c = mix(c, green, t);
+    t = lettering(q, vec2f(-H.x + 0.0115, y), pick(S("ENR"), S("TERM"), G.av[2].z > 0.5), 0.0026, 0.0, 0.17, px);
+    t = max(t, lettering(q, vec2f(H.x - 0.0175, y), S("NAV"), 0.0026, 1.0, 0.17, px));
+    let k = clamp(round((q.x - (H.x - 0.0144)) / 0.0021), 0.0, 6.0);
+    let sq = box(q, vec2f(H.x - 0.0144 + k * 0.0021, y), vec2f(0.00068));
+    t = max(t, select(hline(sq, lw * 0.8, px) * step(sq, 0.0004), 1.0 - smoothstep(-px * 0.5, px * 0.5, sq), k == 1.0));
+    return mix(c, white, t);
+  }
+  if (q.x < lx) {
+    let cx = (-H.x + lx) * 0.5;
+    var t = lettering(q, vec2f(-H.x + 0.0012, 0.0188), S("COM"), 0.0018, 0.0, 0.16, px);
+    t = max(t, lettering(q, vec2f(-H.x + 0.0012, 0.0024), S("VLOC"), 0.0018, 0.0, 0.16, px));
+    t = max(t, lettering(q, vec2f(cx, 0.0138), freq_str(G.av[3].x, 3u), 0.0038, 0.5, 0.19, px));
+    t = max(t, lettering(q, vec2f(cx, -0.0026), freq_str(G.av[3].z, 2u), 0.0038, 0.5, 0.19, px));
+    c = mix(c, white, t);
+    var s = lettering(q, vec2f(cx, 0.0083), freq_str(G.av[3].y, 3u), 0.0038, 0.5, 0.19, px);
+    s = max(s, lettering(q, vec2f(cx, -0.0083), freq_str(G.av[3].w, 2u), 0.0038, 0.5, 0.19, px));
+    return mix(c, cyan, s);
+  }
+  if (q.x > fx) {
+    // Data fields: small white names over green values.
+    let fh = (H.y - by) * 0.25;
+    let i = clamp(floor((H.y - q.y) / fh), 0.0, 3.0);
+    let top = H.y - i * fh;
+    let A = G.av[0];
+    let W = G.av[1];
+    var name = S("WPT"); var val = ident_str(W.w); var unit = NOSTR;
+    if (i == 1.0) { name = S("DTK"); val = str_put(str_num(NOSTR, u32(round(W.z)) % 360u, 3u), G('°')); }
+    if (i == 2.0) {
+      name = S("DIS"); unit = S("NM");
+      let d = u32(round(W.y * 10.0));
+      val = pick(num_str(u32(round(W.y))), str_num(str_put(num_str(d / 10u), G('.')), d % 10u, 1u), W.y < 99.95);
+    }
+    if (i == 3.0) { name = S("GS"); unit = S("KT"); val = num_str(u32(round(A.y))); }
+    let t = lettering(q, vec2f(fx + 0.0012, top - 0.0019), name, 0.0018, 0.0, 0.16, px);
+    let u = lettering(q, vec2f(H.x - 0.0008, top - 0.0067), unit, 0.0018, 1.0, 0.16, px);
+    let v = lettering(q, vec2f(H.x - select(0.0008, 0.0050, unit.n > 0u), top - 0.0059), val, 0.0034, 1.0, 0.19, px);
+    c = mix(c, white, max(t, u));
+    c = mix(c, green, v);
+    return mix(c, rule, hline(q.x - fx, lw, px));
+  }
+  // The map: track up, the aircraft low in the middle, the range to the top edge.
+  let A = G.av[0];
+  let trk = rad(A.x);
+  let o = vec2f((lx + fx) * 0.5, by + 0.0082);
+  let k = (H.y - o.y) / max(A.z, 0.5);
+  let mp = (q - o) / k;                 // nm, track up
+  let pw = px / k;
+  // The direct-to course in magenta, from where it was set to the waypoint.
+  let R = G.av[16];
+  let ca = track_up(R.zw, trk);
+  let cb = track_up(R.xy, trk);
+  c = mix(c, magenta, 1.0 - smoothstep(0.00035 / k - pw, 0.00035 / k + pw, seg_d(mp, ca, cb)));
+  // Airports nearby: a ring with the main runway through it, and the identifier.
+  var t = 0.0;
+  var sym = 0.0;
+  for (var i = 0; i < 8; i++) {
+    let ap = G.av[8 + i];
+    if (ap.w <= 0.0) { continue; }
+    let p = track_up(ap.xy, trk);
+    let d = mp - p;
+    let rr = 0.0011 / k;
+    if (dot(d, d) < 36.0 * rr * rr) {
+      sym = max(sym, 1.0 - smoothstep(0.00022 / k - pw, 0.00022 / k + pw, abs(length(d) - rr)));
+      if (ap.z >= 0.0) {
+        let ra = rad(ap.z) - trk;
+        let rd = vec2f(sin(ra), cos(ra)) * rr * 1.7;
+        sym = max(sym, 1.0 - smoothstep(0.0003 / k - pw, 0.0003 / k + pw, seg_d(d, -rd, rd)));
+      }
+    }
+    t = max(t, lettering(q, o + p * k + vec2f(0.0017, 0.0011), ident_str(ap.w), 0.0021, 0.0, 0.17, px));
+  }
+  c = mix(c, vec3f(0.4, 0.65, 1.0), sym);
+  c = mix(c, white, t);
+  // The aircraft.
+  let s = (q - o) / 0.0019;
+  let sp = px / 0.0019;
+  let ac = max(max(step(abs(s.x), 0.14) * step(abs(s.y + 0.1), 0.95), step(abs(s.y - 0.25 + abs(s.x) * 0.25), 0.15) * step(abs(s.x), 0.9)), step(abs(s.y + 0.85), 0.12) * step(abs(s.x), 0.4));
+  c = mix(c, white, ac * (1.0 - smoothstep(0.0, sp, 0.0)));
+  // The range in the lower left corner.
+  let rs = str_put(str_put(num_str(u32(A.z + 0.5)), G('N')), G('M'));
+  return mix(c, white, lettering(q, vec2f(lx + 0.0012, by + 0.0019), rs, 0.0021, 0.0, 0.17, px));
+}
+
+fn display(id: u32, uv: vec2f, px: f32) -> vec3f {
+  switch id {
+    case 0u: { return disp_kx155(uv * KX_COM_HALF, px, true); }
+    case 6u: { return disp_kx155(uv * KX_NAV_HALF, px, false); }
+    case 1u: { return disp_kap140(uv * AP_HALF, px); }
+    case 2u: { return disp_kt76(uv * XPDR_HALF, px); }
+    case 3u: { return disp_gns(uv * GNS_HALF, px); }
+    default: { return vec3f(0.0); }
+  }
 }
 
 // ---------------------------------------------------------------- lighting
@@ -904,7 +1247,7 @@ fn surface(in: VOut) -> Shaded {
   let dPy = dpdy(in.P);
   let px = max(length(dPx), length(dPy));
   let duv = max(length(dpdx(in.uv)), length(dpdy(in.uv)));
-  let rel = relief(pt, in.uv, in.L, in.Nl, px);
+  let rel = relief(pt, in.uv, in.L, in.Nl, px, in.wear);
   let hx = dpdx(rel.x);
   let hy = dpdy(rel.x);
   let cuts = pt == P_FUSE || pt == P_COWL || pt == P_LINING;
@@ -1038,6 +1381,8 @@ fn surface(in: VOut) -> Shaded {
         case 5u: { on = P5.w; k = mix(0.3, 0.8, night); }
         case 6u: { on = step(0.999, P4.z); k = mix(0.05, 0.01, night); }
         case 7u: { on = step(P4.z, 0.001); k = mix(0.05, 0.01, night); }
+        case 9u, 10u, 11u: { on = select(0.0, 1.0, u32(G.av[7].z + 0.5) == ch - 8u); k = mix(0.05, 0.01, night); }
+        case 12u: { on = step(O.params[3].w, -1.0); k = mix(0.05, 0.01, night); }
         default: { on = 1.0; k = 0.004; }
       }
       emit = in.col.rgb * on * k * G.sun_dir.w;
@@ -1096,7 +1441,34 @@ fn surface(in: VOut) -> Shaded {
     case 14u: { // backlit display under glass
       albedo = vec3f(0.01);
       rough = 0.05;
-      emit = display(u32(in.mat.w + 0.5), in.uv, max(duv * 0.012, 0.00015)) * G.sun_dir.w * mix(0.09, 0.012, night);
+      emit = display(u32(in.mat.w + 0.5), in.uv, max(px, 0.00003)) * G.sun_dir.w * mix(0.09, 0.012, night);
+    }
+    case 17u: { // printed legend: placards, key tops, lettering on the panel
+      let lg = legend(u32(in.mat.w + 0.5), in.uv, max(in.wear, 0.05), max(duv * 0.9, 0.012));
+      let k = pt - P_INK;
+      var ink_c = select(vec3f(0.012), vec3f(0.7, 0.7, 0.67), dot(albedo, vec3f(0.33)) < 0.2);
+      switch k {
+        case 1u, 9u: { ink_c = vec3f(0.72, 0.72, 0.69); }
+        case 2u: { ink_c = vec3f(0.012); }
+        case 3u: { ink_c = vec3f(0.55, 0.03, 0.02); }
+        case 4u, 7u: { ink_c = vec3f(0.08, 0.5, 0.12); }
+        case 5u, 8u: { ink_c = vec3f(0.7, 0.4, 0.04); }
+        case 6u: { ink_c = vec3f(0.1, 0.45, 0.6); }
+        default: {}
+      }
+      // Lit legends (annunciators) glow; the rest are paint, lit by the cabin.
+      if (k >= 7u) { emit = ink_c * lg * G.sun_dir.w * mix(0.03, 0.006, night); }
+      albedo = mix(albedo * cav, ink_c, lg);
+      rough = 0.55 - 0.15 * lg;
+      spec_k = 0.5;
+    }
+    case 18u: { // moulded thermoplastic: semi-gloss, pebble grained, polished
+      // and a shade lighter where hands have worked it for years
+      let wear = sat(in.wear);
+      rough = mix(0.36 + 0.08 * fine.g, 0.17, wear);
+      albedo *= cav * (0.94 + 0.12 * fine.r) * (1.0 + 0.9 * wear);
+      albedo += vec3f(0.006, 0.0055, 0.005) * wear;
+      spec_k = 0.85;
     }
     default: {}
   }

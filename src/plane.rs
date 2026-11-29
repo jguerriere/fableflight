@@ -211,12 +211,13 @@ pub const HARD: [DVec3; 7] = [
 ];
 const FLAP_RATE: f64 = 1.0 / 7.0;
 const GEAR_RATE: f64 = 1.0 / 6.0;
-/// Never-exceed speed (m/s indicated, 163 kt); beyond it the control surfaces start to flutter.
-pub const VNE: f64 = 83.9;
+/// Never-exceed speed (m/s indicated, 164 kt, the 172RG's red line); beyond it the control surfaces start to flutter.
+pub const VNE: f64 = 84.4;
 const FLUTTER_V: f64 = 95.0;
-/// Flaps must not be out above these (indicated): 110 kt for the first notch, 85 kt beyond.
-pub const VFE_10: f64 = 56.6;
-pub const VFE: f64 = 43.7;
+/// Flaps must not be out above these (indicated; the 172RG handbook's): 130 kt
+/// for the first notch, 100 kt beyond (the top of the white arc).
+pub const VFE_10: f64 = 66.9;
+pub const VFE: f64 = 51.4;
 
 impl Plane {
     pub fn spawn(lat: f64, lon: f64, alt: f64, heading: f64, speed: f64) -> Self {
