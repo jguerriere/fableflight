@@ -1191,11 +1191,16 @@ fn disp_gns(q: vec2f, px: f32) -> vec3f {
   }
   c = mix(c, vec3f(0.4, 0.65, 1.0), sym);
   c = mix(c, white, t);
-  // The aircraft.
-  let s = (q - o) / 0.0019;
-  let sp = px / 0.0019;
-  let ac = max(max(step(abs(s.x), 0.14) * step(abs(s.y + 0.1), 0.95), step(abs(s.y - 0.25 + abs(s.x) * 0.25), 0.15) * step(abs(s.x), 0.9)), step(abs(s.y + 0.85), 0.12) * step(abs(s.x), 0.4));
-  c = mix(c, white, ac * (1.0 - smoothstep(0.0, sp, 0.0)));
+  // The aircraft, outlined in black so it stands out over the course line.
+  let s = (q - o) / 0.0026;
+  var ac = 0.0;
+  var rim = 0.0;
+  for (var i = 0; i < 2; i++) {
+    let g = select(0.0, 0.12, i == 0);
+    let a = max(max(step(abs(s.x), 0.14 + g) * step(abs(s.y + 0.1), 0.95 + g), step(abs(s.y - 0.25 + abs(s.x) * 0.25), 0.15 + g) * step(abs(s.x), 0.9 + g)), step(abs(s.y + 0.85), 0.12 + g) * step(abs(s.x), 0.4 + g));
+    if (i == 0) { rim = a; } else { ac = a; }
+  }
+  c = mix(mix(c, vec3f(0.0), rim), white, ac);
   // The range in the lower left corner.
   let rs = str_put(str_put(num_str(u32(A.z + 0.5)), G('N')), G('M'));
   return mix(c, white, lettering(q, vec2f(lx + 0.0012, by + 0.0019), rs, 0.0021, 0.0, 0.17, px));

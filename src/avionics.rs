@@ -94,6 +94,11 @@ impl Avionics {
         if jump {
             self.wpt = None;
         }
+        // Standing still on the ground, the pilot sets direct-to from where it
+        // sits (and keeps it once it moves off).
+        if p.on_ground && p.vel.length() < 2.0 {
+            self.origin = p.pos;
+        }
         if self.wpt.is_some() && !self.near.is_empty() && (p.pos - self.near_from).length() < 3.0 * NM {
             return;
         }
