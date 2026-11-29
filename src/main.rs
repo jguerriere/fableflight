@@ -1,4 +1,4 @@
-#[allow(dead_code)] // (the globe and the reconstruction use it from the next commits on)
+#[allow(dead_code)] // (the reconstruction uses the rest of it from the next commit on)
 mod accidents;
 mod airframe;
 mod airfield;
@@ -9,6 +9,7 @@ mod autopilot;
 mod avionics;
 mod buildings;
 mod cabin;
+mod cases;
 mod cockpit;
 mod cars;
 mod crash;
@@ -65,6 +66,8 @@ enum PauseAct {
     /// start at an airport: which, on final approach (else on the runway)
     Airport(u32, bool),
     Globe,
+    /// back to the globe, showing the real accidents
+    Accidents,
     Quit,
 }
 
@@ -172,6 +175,10 @@ struct Args {
     time_scale: f64,
     /// once the wheels are down, close the throttle and brake (scripted landings)
     rollout: bool,
+    /// open the accident globe, with these filters (see `Cases::apply_spec`)
+    accidents: Option<String>,
+    /// an NTSB case to open on the accident globe
+    case: Option<String>,
 }
 
 fn parse_args() -> Args {
@@ -221,6 +228,8 @@ fn parse_args() -> Args {
         autopilot: None,
         time_scale: 1.0,
         rollout: false,
+        accidents: None,
+        case: None,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -275,6 +284,16 @@ fn parse_args() -> Args {
             "--rollout" => {
                 a.rollout = true;
                 used = 1;
+            }
+            // the accident globe, with filters for scripted screenshots: all, or e.g. text=cessna 172,cause=fuel+loc,fatal,from=1990,more
+            "--accidents" => {
+                a.accidents = v.get(i + 1).cloned();
+                a.menu = Some(true);
+            }
+            // an NTSB case number: its card on the accident globe
+            "--case" => {
+                a.case = v.get(i + 1).cloned();
+                a.menu = Some(true);
             }
             "--alt" => a.alt = num(&v, i),
             "--agl" => a.agl = num(&v, i),
@@ -396,7 +415,7 @@ fn parse_args() -> Args {
                 used = 1;
             }
             "--help" | "-h" => {
-                println!("fablegame [--menu | --no-menu] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--time HOURS] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--weather] [--pause-menu flight|places|weather|logbook|game|settings|controls[@SECONDS]] [--airport CODE [--runway 28L] [--approach]] [--autopilot on,hdg,nav,apr,alt,vs=500,bug=270,sel=4500] [--time-scale N] [--rollout] [--max-zoom 8..19] [--cockpit] [--fov DEG] [--look YAW,PITCH[,DX,DY,DZ]] [--no-hud] [--no-vsync] [--no-taa] [--mute] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--damage rwing=4.3,laileron=0,rudder=0.5,prop=0.5,engine=0.4,oil=0.6,crack=1,nosegear=0,lsnap=3.4,rfold=3.2,tail=2.0]");
+                println!("fablegame [--menu | --no-menu] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--time HOURS] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--weather] [--pause-menu flight|places|weather|logbook|game|settings|controls[@SECONDS]] [--airport CODE [--runway 28L] [--approach]] [--accidents all|FILTERS] [--case NTSB_NO] [--autopilot on,hdg,nav,apr,alt,vs=500,bug=270,sel=4500] [--time-scale N] [--rollout] [--max-zoom 8..19] [--cockpit] [--fov DEG] [--look YAW,PITCH[,DX,DY,DZ]] [--no-hud] [--no-vsync] [--no-taa] [--mute] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--damage rwing=4.3,laileron=0,rudder=0.5,prop=0.5,engine=0.4,oil=0.6,crack=1,nosegear=0,lsnap=3.4,rfold=3.2,tail=2.0]");
                 std::process::exit(0);
             }
             other => {
@@ -675,6 +694,8 @@ struct Game {
     quit: bool,
     mode: Mode,
     menu: menu::Menu,
+    /// the accident globe on the start screen
+    cases: cases::Cases,
     menu_go: Option<f64>,
     heading: f64,
     destr: destruct::Destruction,
@@ -821,7 +842,7 @@ impl Game {
             audio: if args.record.is_some() { Some(audio::Audio::offline()) } else if args.mute { None } else { audio::Audio::new() },
             record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: start.sound_on, volume: start.volume, info_open: false, info_page: menu::Page::Flight, pause_open: false, pause_page: menu::Page::Game, pause_at: args.pause_menu, look_sens: start.look_sens, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: start.cockpit_fov, head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4],
             g_slow: 1.0, last_bump: 0.0, was_ground: false, prev_vs: 0.0, prev_gear: plane.gear, prev_flaps: plane.flaps, quit: false,
-            mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
+            mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, cases: cases::Cases::new(), menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
             sheds: damage::Sheds::default(), fx_anchor: plane.pos, fx_shift: DVec3::ZERO, smoke_acc: 0.0, flash: Vec::new(), damage_spec: args.damage.clone(), wreck_dirty: false, wreck_t: 0.0, wreck_seen: 0.0,
             start_rx: None, name_rx: None, last_click: -10.0, n_cars: 0, city_glow: 0.0, gauges: gauges::Gauges::new(&plane, secs.to_bits()), av: { let mut a = avionics::Avionics::new(); a.respawn(&plane); a }, ap: autopilot::Autopilot::new(), ap_at: args.autopilot.clone(), time_scale: args.time_scale, rollout: args.rollout, plane,
             watch: logbook::Watch::default(), flight_t: 0.0, leg_from: String::new(), logbook: logbook::Logbook::load(logbook::Logbook::path_in(cfg)), card: None,
@@ -835,6 +856,25 @@ impl Game {
                 i.map(|i| (i, args.runway.clone(), args.approach))
             }),
         };
+        if let Some(spec) = &args.accidents {
+            g.open_accidents();
+            if spec != "all" {
+                g.cases.apply_spec(spec);
+            }
+        }
+        if let Some(c) = &args.case {
+            match accidents::Db::get().find(c) {
+                Some(i) => {
+                    g.open_accidents();
+                    g.case_act(cases::Act::Select(i));
+                }
+                None => eprintln!("no NTSB case {c} in the bundled database"),
+            }
+        }
+        if let Some((la, lo, al)) = args.menu_view.filter(|_| args.accidents.is_some() || args.case.is_some()) {
+            g.menu.look_at(la, lo, al);
+            g.menu.alt = al;
+        }
         // With --menu, an --airport is chosen on the globe rather than flown from.
         if args.menu == Some(true) {
             if let Some((i, rw, appr)) = g.pending_airport.take() {
@@ -1219,6 +1259,7 @@ impl Game {
             (Nav::Globe, Button::South) => self.pad_key(egui::Key::Enter),
             (Nav::Globe, Button::West) => self.pad_pick_centre(),
             (Nav::Globe, Button::Select) => self.menu.show_controls = !self.menu.show_controls,
+            (Nav::Globe, Button::East) if self.cases.open => self.case_act(cases::Act::Back),
             (Nav::Globe, Button::East) => self.menu.show_controls = false,
             (Nav::Globe, _) => {}
             // The pause menu: A presses, the bumpers turn the page, B or Menu resumes.
@@ -1305,6 +1346,14 @@ impl Game {
     fn pad_pick_centre(&mut self) {
         let size = self.window.inner_size();
         let (w, h) = (size.width.max(1) as f64, size.height.max(1) as f64);
+        if self.cases.open {
+            if let Some(i) = self.cases.pin_near(w as f32 * 0.5, h as f32 * 0.5, 28.0 * self.window.scale_factor() as f32) {
+                self.case_act(cases::Act::Select(i));
+            } else if let Some(a) = self.cases.click(w as f32 * 0.5, h as f32 * 0.5, self.menu.alt) {
+                self.case_act(a);
+            }
+            return;
+        }
         let near = self.menu.marker_near(w * 0.5, h * 0.5, 28.0 * self.window.scale_factor());
         if let Some(i) = near {
             self.choose_airport(i);
@@ -1316,6 +1365,8 @@ impl Game {
     fn key(&mut self, code: KeyCode) {
         if self.mode == Mode::Menu {
             match code {
+                KeyCode::Escape if self.cases.open => self.case_act(cases::Act::Back),
+                KeyCode::Enter | KeyCode::NumpadEnter if self.cases.open => {}
                 KeyCode::Escape if self.menu.show_controls => self.menu.show_controls = false,
                 KeyCode::Escape => self.quit = true,
                 KeyCode::Enter | KeyCode::NumpadEnter => self.begin(),
@@ -1542,6 +1593,31 @@ impl Game {
         self.menu.hour = (self.utc + lon.to_degrees() / 15.0).rem_euclid(24.0);
         self.menu.starting = false;
         self.mode = Mode::Menu;
+    }
+
+    /// The accident globe, on the start screen, looking at the United States
+    /// (where most of the NTSB's investigations are).
+    fn open_accidents(&mut self) {
+        self.cases.open = true;
+        self.cases.card = None;
+        self.menu.look_at(38.5, -97.0, 7.5e6);
+        self.menu.show_controls = false;
+    }
+
+    /// Carry out what the accident screens asked for.
+    fn case_act(&mut self, a: cases::Act) {
+        match a {
+            cases::Act::Back if self.cases.card.is_some() => self.cases.card = None,
+            cases::Act::Back => self.cases.open = false,
+            cases::Act::Select(i) => {
+                let r = &accidents::Db::get().recs[i as usize];
+                self.cases.card = Some(i);
+                if r.has_pos() {
+                    self.menu.look_at(r.lat, r.lon, self.menu.alt.clamp(60_000.0, 2.5e6));
+                }
+            }
+            cases::Act::LookAt(lat, lon, alt) => self.menu.look_at(lat, lon, alt),
+        }
     }
 
     /// A fresh aircraft in the air over where we are (or where we crashed), on the same heading.
@@ -2771,6 +2847,8 @@ impl Game {
         let mut start = false;
         let mut jump: Option<(f64, f64, &'static str)> = None;
         let mut airport: Option<u32> = None;
+        let mut case_act: Option<cases::Act> = None;
+        let mut open_cases = false;
         let alt = self.menu.alt;
         self.src.google.update_attribution(self.menu.lat, self.menu.lon, alt);
         let out = self.egui_ctx.clone().run_ui(raw, |root| {
@@ -2811,7 +2889,7 @@ impl Game {
             }
             // Airports, once zoomed in far enough to tell them apart. Each one can be clicked.
             self.menu.markers.clear();
-            if alt < 450_000.0 {
+            if alt < 450_000.0 && !self.cases.open {
                 let db = airports::Db::get();
                 let mut n = 0;
                 for (i, _) in db.near(self.menu.lat, self.menu.lon, (alt * 1.6).min(600_000.0)) {
@@ -2834,7 +2912,7 @@ impl Game {
                     }
                 }
             }
-            if let Some((lat, lon)) = self.menu.pick {
+            if let Some((lat, lon)) = self.menu.pick.filter(|_| !self.cases.open) {
                 if let Some(p) = project(lat, lon) {
                     let accent = Color32::from_rgb(255, 196, 64);
                     let pulse = 11.0 + 3.0 * (self.real * 3.0).sin() as f32;
@@ -2854,6 +2932,14 @@ impl Game {
                 }
             }
             use menu::{ACCENT, DIM, TEXT};
+            // The accident globe has its own panels in place of the start screen's.
+            if self.cases.open {
+                self.cases.draw_globe(&painter, vp, cam, w, h, ppp, alt, self.real);
+                case_act = self.cases.panels(ctx);
+                self.credits(ctx);
+                padui::focus_ring(ctx, ACCENT);
+                return;
+            }
             const W: f32 = 330.0;
             let max_h = ctx.content_rect().height() - 84.0;
             egui::Area::new(egui::Id::unique("menu")).anchor(Align2::LEFT_TOP, [22.0, 22.0]).show(ctx, |ui| {
@@ -2913,6 +2999,12 @@ impl Game {
                             }
                         }
                     });
+                    ui.add_space(8.0);
+                    menu::heading(ui, "LEARN FROM REAL ACCIDENTS");
+                    ui.label(RichText::new("Every NTSB investigation since 1982 on the globe: read the record, fly the situation, see the findings.").size(12.0).color(DIM));
+                    if menu::wide_button(ui, "Accident globe", Hint::Text("NTSB data"), false, true).clicked() {
+                        open_cases = true;
+                    }
                     ui.add_space(8.0);
                     menu::heading(ui, "START POINT");
                     egui::Frame::new().fill(Color32::from_white_alpha(8)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
@@ -3057,6 +3149,12 @@ impl Game {
             padui::focus_ring(ctx, ACCENT);
         });
         self.egui_state.handle_platform_output(&self.window, out.platform_output);
+        if let Some(a) = case_act {
+            self.case_act(a);
+        }
+        if open_cases {
+            self.open_accidents();
+        }
         if let Some((lat, lon, name)) = jump {
             self.menu.look_at(lat, lon, 30_000.0);
             self.menu.pick = Some((lat, lon));
@@ -3336,6 +3434,9 @@ impl Game {
                         }
                         if menu::wide_button(ui, "Back to the globe", Hint::Text("choose a new start"), false, true).clicked() {
                             *act = Some(PauseAct::Globe);
+                        }
+                        if menu::wide_button(ui, "Real accidents (NTSB)", Hint::Text("learn from them"), false, true).clicked() {
+                            *act = Some(PauseAct::Accidents);
                         }
                         if menu::wide_button(ui, "Quit to desktop", Hint::None, false, true).clicked() {
                             *act = Some(PauseAct::Quit);
@@ -4000,6 +4101,10 @@ impl Game {
                 self.start_airport(i, None, appr, true);
             }
             Some(PauseAct::Globe) => self.to_globe(),
+            Some(PauseAct::Accidents) => {
+                self.to_globe();
+                self.open_accidents();
+            }
             Some(PauseAct::Quit) => self.quit = true,
             None => {}
         }
@@ -4095,7 +4200,14 @@ impl ApplicationHandler for App {
                     }
                 } else if let Some((x, y)) = g.menu.press.take() {
                     // A click (not a drag) chooses the spot; a second click on it starts.
-                    if g.menu.dragged < 6.0 {
+                    // On the accident globe it opens a pin's card, or zooms into a bubble.
+                    if g.cases.open {
+                        if g.menu.dragged < 6.0 {
+                            if let Some(a) = g.cases.click(x as f32, y as f32, g.menu.alt) {
+                                g.case_act(a);
+                            }
+                        }
+                    } else if g.menu.dragged < 6.0 {
                         if let Some(i) = g.menu.marker_at(x, y) {
                             let double = g.real - g.last_click < 0.45;
                             g.last_click = g.real;

@@ -520,6 +520,13 @@ pub struct Rec {
     pub video: Option<u16>,
 }
 
+impl Pt {
+    fn of(r: &Rec) -> Pt {
+        let flags = if r.fatal() { F_FATAL } else { 0 } | if r.imc() { F_IMC } else { 0 } | if r.night() { F_NIGHT } else { 0 } | if r.incident { F_INCIDENT } else { 0 };
+        Pt { xyz: r.xyz, date: r.date, cause: r.cause as u8, op: r.op as u8, fly: r.fly as u8, phase: r.phase.group() as u8, flags, video: r.video.is_some() }
+    }
+}
+
 impl Rec {
     pub fn year(&self) -> u16 {
         (self.date / 10000) as u16
@@ -694,8 +701,31 @@ impl Video {
     }
 }
 
+/// What the globe and the filter need of a record, packed small so all of
+/// them can be gone through every frame: where it is (a unit vector; zero
+/// without a position), its date, category, operation, what can fly it,
+/// its phase group, and `F_` flags.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pt {
+    pub xyz: [f32; 3],
+    pub date: u32,
+    pub cause: u8,
+    pub op: u8,
+    pub fly: u8,
+    pub phase: u8,
+    pub flags: u8,
+    pub video: bool,
+}
+
+const F_FATAL: u8 = 1;
+const F_IMC: u8 = 2;
+const F_NIGHT: u8 = 4;
+const F_INCIDENT: u8 = 8;
+
 pub struct Db {
     pub recs: Vec<Rec>,
+    /// the same records, packed for the globe
+    pub pts: Vec<Pt>,
     pub videos: Vec<Video>,
     by_ntsb: HashMap<&'static str, u32>,
     grid: HashMap<(i16, i16), Vec<u32>>,
@@ -739,7 +769,7 @@ impl Db {
     }
 
     fn empty() -> Db {
-        Db { recs: Vec::new(), videos: Vec::new(), by_ntsb: HashMap::new(), grid: HashMap::new(), years: (1982, 2026) }
+        Db { recs: Vec::new(), pts: Vec::new(), videos: Vec::new(), by_ntsb: HashMap::new(), grid: HashMap::new(), years: (1982, 2026) }
     }
 
     /// Records from the column-by-column file the converter writes, and the
@@ -892,7 +922,8 @@ impl Db {
             }
         }
         let years = (recs.iter().map(|r| r.year()).filter(|y| *y >= 1900).min().unwrap_or(1982).max(1982), recs.iter().map(|r| r.year()).max().unwrap_or(2026));
-        Ok(Db { recs, videos: list, by_ntsb, grid, years })
+        let pts = recs.iter().map(Pt::of).collect();
+        Ok(Db { recs, pts, videos: list, by_ntsb, grid, years })
     }
 
     /// The record with this NTSB number (any case, with or without spaces).
@@ -933,7 +964,7 @@ impl Db {
     /// The records the filter lets through, in date order.
     pub fn filter(&self, f: &Filter) -> Vec<u32> {
         let q = f.query();
-        self.recs.iter().enumerate().filter(|(_, r)| f.matches_q(r, &q)).map(|(i, _)| i as u32).collect()
+        self.pts.iter().enumerate().filter(|(i, p)| f.matches_pt(p) && (q.is_empty() || f.matches_q(&self.recs[*i], &q))).map(|(i, _)| i as u32).collect()
     }
 
     /// Records per year (from `years.0`), of a set.
@@ -999,6 +1030,20 @@ impl Filter {
 
     pub fn matches(&self, r: &Rec) -> bool {
         self.matches_q(r, &self.query())
+    }
+
+    /// The same as `matches` without the words, on the packed record.
+    fn matches_pt(&self, p: &Pt) -> bool {
+        let need = if self.fatal_only { F_FATAL } else { 0 } | if self.imc_only { F_IMC } else { 0 } | if self.night_only { F_NIGHT } else { 0 };
+        p.date >= self.from
+            && p.date <= self.to
+            && self.causes & (1 << p.cause) != 0
+            && self.ops & (1 << p.op) != 0
+            && self.fly & (1 << p.fly) != 0
+            && self.phases & (1 << p.phase) != 0
+            && p.flags & need == need
+            && (!self.video_only || p.video)
+            && (self.incidents || p.flags & F_INCIDENT == 0)
     }
 
     fn matches_q(&self, r: &Rec, q: &[String]) -> bool {
@@ -1262,9 +1307,15 @@ mod tests {
         let all = db.filter(&Filter::default());
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(all.len(), db.recs.len());
+        // The packed records filter as the full ones do.
+        for f in [Filter { fatal_only: true, imc_only: true, ..Default::default() }, Filter { night_only: true, incidents: false, causes: Cause::Fuel.bit(), ..Default::default() }, Filter { from: 19950101, to: 19991231, ops: Op::Commercial.bit(), fly: Fly::ReadOnly.bit(), phases: PhaseGroup::Arrival.bit(), ..Default::default() }] {
+            let full: Vec<u32> = db.recs.iter().enumerate().filter(|(_, r)| f.matches(r)).map(|(i, _)| i as u32).collect();
+            assert_eq!(db.filter(&f), full, "{f:?}");
+        }
         let odd: Vec<String> = hits.iter().map(|&i| &db.recs[i as usize]).filter(|r| r.fly != Fly::InType).map(|r| r.aircraft()).collect();
         // (a typo in the record, "K172R", stays a similar aircraft)
         assert!(hits.len() > 500 && odd.len() <= 1, "{} hits, not 172s: {odd:?}", hits.len());
+        println!("two filters over {} records: {ms:.1} ms", db.recs.len());
         assert!(ms < 400.0, "two filters took {ms:.0} ms");
     }
 }
