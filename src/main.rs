@@ -1,3 +1,5 @@
+#[allow(dead_code)] // (the globe and the reconstruction use it from the next commits on)
+mod accidents;
 mod airframe;
 mod airfield;
 mod airmodels;
