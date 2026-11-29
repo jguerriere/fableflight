@@ -211,12 +211,13 @@ pub const HARD: [DVec3; 7] = [
 ];
 const FLAP_RATE: f64 = 1.0 / 7.0;
 const GEAR_RATE: f64 = 1.0 / 6.0;
-/// Never-exceed speed (m/s indicated, 163 kt); beyond it the control surfaces start to flutter.
-pub const VNE: f64 = 83.9;
+/// Never-exceed speed (m/s indicated, 164 kt, the 172RG's red line); beyond it the control surfaces start to flutter.
+pub const VNE: f64 = 84.4;
 const FLUTTER_V: f64 = 95.0;
-/// Flaps must not be out above these (indicated): 110 kt for the first notch, 85 kt beyond.
-pub const VFE_10: f64 = 56.6;
-pub const VFE: f64 = 43.7;
+/// Flaps must not be out above these (indicated; the 172RG handbook's): 130 kt
+/// for the first notch, 100 kt beyond (the top of the white arc).
+pub const VFE_10: f64 = 66.9;
+pub const VFE: f64 = 51.4;
 
 impl Plane {
     pub fn spawn(lat: f64, lon: f64, alt: f64, heading: f64, speed: f64) -> Self {
@@ -445,6 +446,8 @@ impl Plane {
                 Anim::GearHandle => hinge(p, if self.gear_down { 0.45 } else { -0.45 }),
                 Anim::FlapLever => hinge(p, -0.35 + 0.7 * self.flap_set as f32 / 3.0),
                 Anim::TrimWheel => hinge(p, self.trim as f32 * 9.0),
+                Anim::FlapPointer => Mat4::from_translation(p.axis * 0.031 * self.flaps as f32),
+                Anim::TrimPointer => Mat4::from_translation(p.axis * ((0.07 - self.trim as f32) * 0.35).clamp(-0.045, 0.045)),
             };
             out.push(match p.parent {
                 Some(i) => out[i] * local,

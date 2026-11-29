@@ -3,6 +3,8 @@ mod airfield;
 mod airmodels;
 mod airports;
 mod audio;
+mod autopilot;
+mod avionics;
 mod buildings;
 mod cabin;
 mod cockpit;
@@ -14,7 +16,9 @@ mod fetch;
 mod fluid;
 mod geo;
 mod gauges;
+mod glyphs;
 mod gmaps;
+mod logbook;
 mod tiles3d;
 mod impostor;
 mod materials;
@@ -123,7 +127,11 @@ struct Args {
     vsync: bool,
     taa: bool,
     offline: bool,
-    shots: Vec<(f64, PathBuf, Option<(f64, f64, f64)>)>,
+    shots: Vec<(f64, PathBuf, Option<Vec<f64>>)>,
+    /// cockpit look for scripted shots: yaw, pitch (deg, pitch down +), eye offset (body frame, m)
+    look: Option<Vec<f64>>,
+    /// no HUD text over the view, for screenshots
+    no_hud: bool,
     /// record frames + audio to a directory: (dir, start, seconds), fixed 30 fps steps
     record: Option<(PathBuf, f64, f64)>,
     crash_at: Option<f64>,
@@ -156,6 +164,12 @@ struct Args {
     airport: Option<String>,
     runway: Option<String>,
     approach: bool,
+    /// engage the autopilot once airborne, in these modes (scripted runs)
+    autopilot: Option<Vec<String>>,
+    /// game time runs this many times faster than the clock (scripted runs on a slow machine)
+    time_scale: f64,
+    /// once the wheels are down, close the throttle and brake (scripted landings)
+    rollout: bool,
 }
 
 fn parse_args() -> Args {
@@ -179,6 +193,8 @@ fn parse_args() -> Args {
         taa: true,
         offline: false,
         shots: Vec::new(),
+        look: None,
+        no_hud: false,
         record: None,
         crash_at: None,
         hold: 0.0,
@@ -200,6 +216,9 @@ fn parse_args() -> Args {
         airport: None,
         runway: None,
         approach: false,
+        autopilot: None,
+        time_scale: 1.0,
+        rollout: false,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -246,6 +265,13 @@ fn parse_args() -> Args {
             "--runway" => a.runway = v.get(i + 1).cloned(),
             "--approach" => {
                 a.approach = true;
+                used = 1;
+            }
+            // on,hdg,nav,apr,alt,vs=+500,bug=270,sel=4500: engage the autopilot once airborne
+            "--autopilot" => a.autopilot = v.get(i + 1).map(|s| s.split(',').map(String::from).collect()),
+            "--time-scale" => a.time_scale = num(&v, i).unwrap_or(1.0).clamp(0.1, 50.0),
+            "--rollout" => {
+                a.rollout = true;
                 used = 1;
             }
             "--alt" => a.alt = num(&v, i),
@@ -296,11 +322,25 @@ fn parse_args() -> Args {
             "--shot" => {
                 // path@seconds[@yaw,pitch,distance]
                 let f: Vec<&str> = v.get(i + 1).map(|s| s.split('@').collect()).unwrap_or_default();
+                // In the cockpit the third part is yaw,pitch (deg, down +)[,fov[,dx,dy,dz]]:
+                // the look, the field of view and the eye moved from the seat (m).
                 if f.len() >= 2 {
                     let c: Vec<f64> = f.get(2).map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
-                    a.shots.push((f[1].parse().unwrap_or(5.0), PathBuf::from(f[0]), if c.len() == 3 { Some((c[0], c[1], c[2])) } else { None }));
+                    a.shots.push((f[1].parse().unwrap_or(5.0), PathBuf::from(f[0]), if c.len() >= 2 { Some(c) } else { None }));
                 }
                 a.menu.get_or_insert(false);
+            }
+            "--look" => {
+                // cockpit: yaw,pitch (deg, pitch down +)[,dx,dy,dz eye offset, m]
+                let p: Vec<f64> = v.get(i + 1).map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+                if p.len() >= 2 {
+                    a.look = Some(p);
+                    a.cockpit = true;
+                }
+            }
+            "--no-hud" => {
+                a.no_hud = true;
+                used = 1;
             }
             "--record" => {
                 // dir@start@seconds: every frame steps 1/30 s; PNG frames + audio.wav
@@ -354,7 +394,7 @@ fn parse_args() -> Args {
                 used = 1;
             }
             "--help" | "-h" => {
-                println!("fablegame [--menu | --no-menu] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--time HOURS] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--weather] [--pause-menu flight|places|weather|game|settings|controls[@SECONDS]] [--airport CODE [--runway 28L] [--approach]] [--max-zoom 8..19] [--cockpit] [--fov DEG] [--no-vsync] [--no-taa] [--mute] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--damage rwing=4.3,laileron=0,rudder=0.5,prop=0.5,engine=0.4,oil=0.6,crack=1,nosegear=0,lsnap=3.4,rfold=3.2,tail=2.0]");
+                println!("fablegame [--menu | --no-menu] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--time HOURS] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--weather] [--pause-menu flight|places|weather|logbook|game|settings|controls[@SECONDS]] [--airport CODE [--runway 28L] [--approach]] [--autopilot on,hdg,nav,apr,alt,vs=500,bug=270,sel=4500] [--time-scale N] [--rollout] [--max-zoom 8..19] [--cockpit] [--fov DEG] [--look YAW,PITCH[,DX,DY,DZ]] [--no-hud] [--no-vsync] [--no-taa] [--mute] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--damage rwing=4.3,laileron=0,rudder=0.5,prop=0.5,engine=0.4,oil=0.6,crack=1,nosegear=0,lsnap=3.4,rfold=3.2,tail=2.0]");
                 std::process::exit(0);
             }
             other => {
@@ -366,6 +406,88 @@ fn parse_args() -> Args {
     }
     a.shots.sort_by(|x, y| x.0.total_cmp(&y.0));
     a
+}
+
+/// The landing's result card: the grade and a word for it, where it came
+/// down, the numbers (each coloured by how good it was), what cost points,
+/// and the flight it ended.
+fn landing_card(ui: &mut egui::Ui, card: &Card, pad: bool) {
+    use egui::{Color32, RichText};
+    use menu::{DIM, TEXT};
+    let (td, sc) = (&card.td, &card.score);
+    let good = Color32::from_rgb(120, 230, 140);
+    let fair = menu::ACCENT;
+    let bad = Color32::from_rgb(255, 100, 70);
+    let tone = |v: f64, ok: f64, poor: f64| if v <= ok { good } else if v <= poor { fair } else { bad };
+    menu::panel().inner_margin(16.0).show(ui, |ui| {
+        ui.set_width(430.0);
+        ui.horizontal(|ui| {
+            menu::grade_badge(ui, sc.grade, 54.0);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let title = if td.touch_and_go { format!("{}  ·  touch and go", sc.verdict) } else { sc.verdict.to_string() };
+                ui.label(RichText::new(title).size(21.0).strong().color(Color32::WHITE));
+                let at = match (&td.runway, &td.near) {
+                    (Some(r), _) => format!("{}  runway {}", r.apt, r.rwy),
+                    (None, Some(a)) => format!("{a}, off the runway"),
+                    _ => "Off-airport".to_string(),
+                };
+                ui.label(RichText::new(at).size(14.0).color(menu::ACCENT));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new("/100").size(13.0).color(DIM));
+                ui.label(RichText::new(sc.points.to_string()).size(30.0).strong().color(menu::grade_colour(sc.grade)));
+            });
+        });
+        ui.add_space(4.0);
+        ui.separator();
+        egui::Grid::new("landing_card").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+            let cell = |ui: &mut egui::Ui, k: &str, v: String, c: Color32| {
+                ui.label(RichText::new(k).size(12.5).color(DIM));
+                ui.label(RichText::new(v).monospace().size(13.5).color(c));
+            };
+            cell(ui, "Sink rate", format!("{:.0} fpm", td.sink), tone(td.sink, 200.0, 400.0));
+            cell(ui, "Peak load", format!("{:.2} g", td.peak_g), tone(td.peak_g, 1.8, 2.3));
+            ui.end_row();
+            cell(ui, "Airspeed", format!("{:.0} kt", td.ias), tone(td.ias, 75.0, 85.0));
+            cell(ui, "Ground speed", format!("{:.0} kt", td.gs), TEXT);
+            ui.end_row();
+            if let Some(r) = &td.runway {
+                let side = if r.offset.abs() < 0.5 { "on it".to_string() } else { format!("{:.1} m {}", r.offset.abs(), if r.offset > 0.0 { "right" } else { "left" }) };
+                cell(ui, "Centreline", side, tone(r.offset.abs() / (r.width * 0.5).max(5.0), 0.3, 0.8));
+                let zone = logbook::touchdown_zone(r.len);
+                let td_at = if r.beyond < 0.0 { format!("{:.0} m short", -r.beyond) } else { format!("{:.0} m in", r.beyond) };
+                cell(ui, "Touchdown", td_at, if r.beyond < 0.0 { bad } else if r.beyond > zone { fair } else { good });
+                ui.end_row();
+            }
+            cell(ui, "Crab", format!("{:.0}°", td.crab.abs()), tone(td.crab.abs(), 4.0, 10.0));
+            cell(ui, "Bounces", td.bounces.to_string(), tone(td.bounces as f64, 0.0, 1.0));
+            ui.end_row();
+            cell(ui, "Gear", if td.gear_up { "UP".into() } else if td.gear_broken { "collapsed".into() } else { "down".to_string() }, if td.gear_up || td.gear_broken { bad } else { good });
+            let m = (td.flight / 60.0).round() as u64;
+            cell(ui, "Flight", if m < 60 { format!("{m} min") } else { format!("{} h {:02} min", m / 60, m % 60) }, TEXT);
+            ui.end_row();
+        });
+        if !sc.faults.is_empty() {
+            ui.add_space(2.0);
+            ui.label(RichText::new(format!("Points off: {}", sc.faults.join(" · "))).size(12.0).color(DIM));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let to = td.runway.as_ref().map(|r| r.apt.as_str()).or(td.near.as_deref()).unwrap_or("off-airport");
+            let from = if card.from.is_empty() { "—" } else { &card.from };
+            ui.label(RichText::new(format!("In the logbook (Tab): {from} → {to}")).size(12.0).color(DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(if pad { "fades" } else { "Enter closes" }).size(12.0).color(DIM));
+            });
+        });
+    });
+}
+
+/// An angle (deg) brought into -180..180.
+fn wrap180(a: f64) -> f64 {
+    (a + 540.0).rem_euclid(360.0) - 180.0
 }
 
 fn url_encode(s: &str) -> String {
@@ -385,6 +507,19 @@ fn ground_elev(src: &sources::Sources, lat: f64, lon: f64) -> f64 {
     let (u, v) = id.frac(lat.to_radians(), lon.to_radians());
     src.elev(id).map(|e| e.sample(u, v) as f64).unwrap_or(0.0).max(0.0)
 }
+
+/// A landing's result, on screen until it fades (or Enter).
+struct Card {
+    td: logbook::Touchdown,
+    score: logbook::Score,
+    from: String,
+    /// when it went up (wall-clock seconds, `Game::real`)
+    shown: f64,
+}
+
+/// How long the landing card stays, and how long it takes to fade (s).
+const CARD_SECS: f64 = 15.0;
+const CARD_FADE: f64 = 1.5;
 
 struct Game {
     window: Arc<Window>,
@@ -453,7 +588,9 @@ struct Game {
     goto_rx: Option<std::sync::mpsc::Receiver<Option<(f64, f64, f64, String)>>>,
     status: String,
     status_until: f64,
-    shots: Vec<(f64, PathBuf, Option<(f64, f64, f64)>)>,
+    shots: Vec<(f64, PathBuf, Option<Vec<f64>>)>,
+    /// where the eye has been moved to from the seat (scripted close-ups)
+    eye_off: DVec3,
     crash_at: Option<f64>,
     hold: f64,
     gilrs: Option<gilrs::Gilrs>,
@@ -499,6 +636,26 @@ struct Game {
     cockpit_fov: f32,
     /// the instruments' own state: lags, gyros, the compass card
     gauges: gauges::Gauges,
+    av: avionics::Avionics,
+    /// the autopilot, and modes to engage once airborne (scripted runs)
+    ap: autopilot::Autopilot,
+    ap_at: Option<Vec<String>>,
+    time_scale: f64,
+    rollout: bool,
+    /// landings: the watch on the wheels, the clock it runs on, the airport
+    /// the flight began at, the logbook, and the result card on screen
+    watch: logbook::Watch,
+    flight_t: f64,
+    leg_from: String,
+    logbook: logbook::Logbook,
+    card: Option<Card>,
+    /// whether the logbook and settings are written (not in scripted runs),
+    /// the settings as the file had them, as this session began (after the
+    /// command line's), and as last written
+    persist: bool,
+    settings_file: logbook::Settings,
+    settings_start: logbook::Settings,
+    settings_last: logbook::Settings,
     head_live: bool,
     /// the cockpit warnings sounding, and when each latched one last tripped
     /// (pull up, too low, sink rate, gear) so they do not flicker
@@ -639,19 +796,34 @@ impl Game {
             let (lo, hi) = model.pieces.iter().flat_map(|p| p.mesh.v.iter()).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(v.pos.into()), hi.max(v.pos.into())));
             [((lo + hi) * 0.5).extend(0.0).to_array(), ((hi - lo) * 0.5 + 0.25).extend(0.0).to_array()]
         };
-        let (cy, cp, cd) = args.cam.unwrap_or((0.0, 0.2, 16.0));
+        let (cy, cp, cd) = match &args.look { Some(l) => (l[0], l[1].to_radians(), 16.0), None => args.cam.unwrap_or((0.0, 0.2, 16.0)) };
+        // Saved settings, with the command line's over them for this session.
+        // A scripted run neither reads nor writes them (nor the logbook), so
+        // what it shows does not depend on whoever ran the game last.
+        let persist = args.shots.is_empty() && args.record.is_none();
+        let cfg = logbook::config_dir();
+        let file = if persist { logbook::Settings::load(logbook::Settings::path_in(cfg.clone()).as_deref()) } else { logbook::Settings::default() };
+        let start = logbook::Settings {
+            cockpit_fov: args.fov.map_or(file.cockpit_fov, |f| f.clamp(6.0, 90.0)),
+            cockpit: if args.cockpit { true } else if args.cam.is_some() { false } else { file.cockpit },
+            show_hud: file.show_hud && !args.no_hud,
+            taa: file.taa && args.taa,
+            ..file
+        };
         let mut g = Self {
             gkey: src.google.key(), gkey_show: false, gm_logo: None, window, r, world, src, model, piece_mesh, group_mesh, piece_cut, crashed: false, crash: None, crash_real: 0.0, egui_ctx, egui_state, keys: HashSet::new(), drag: false, last_cursor: None,
-            cam_yaw: cy.to_radians(), cam_pitch: cp, cam_dist: cd, cam_mode: if args.cockpit { 1 } else { 0 }, cam_pos, cam_dir: -plane.forward(), cam_look: plane.pos, orbit: 0.0, cam_rise: 0.0, cam_clear_t: 0.0, cam_ang: None, cam_hold: 0.0,
-            utc: (args.hour - lon / 15.0).rem_euclid(24.0), doy: args.day.unwrap_or(doy), wx, time: 0.0, real: 0.0, last: Instant::now(), acc: 0.0, wave_off: DVec2::ZERO, prev_cam: cam_pos, prev_vp: [[0.0; 4]; 4], taa: args.taa, prev_plane: Mat4::IDENTITY, plane_box,
-            frame: 0, fps: 60.0, paused: false, show_help: false, show_hud: true, goto_open: false, goto_text: String::new(), goto_rx: None,
-            status, status_until: 8.0, shots: args.shots.clone(), crash_at: args.crash_at, hold: args.hold, gilrs: open_gamepads(), pad: Controls::default(), pad_id: None, pad_fixed: Vec::new(), pad_events: Vec::new(), pad_move: None, pad_skip: None, pad_rep: None, pad_home: false, parking_brake: false, cam_home: (cy.to_radians(), cp), rng: crash::Rng(secs.to_bits() | 1),
+            cam_yaw: cy.to_radians(), cam_pitch: cp, cam_dist: cd, cam_mode: if start.cockpit { 1 } else { 0 }, cam_pos, cam_dir: -plane.forward(), cam_look: plane.pos, orbit: 0.0, cam_rise: 0.0, cam_clear_t: 0.0, cam_ang: None, cam_hold: 0.0,
+            utc: (args.hour - lon / 15.0).rem_euclid(24.0), doy: args.day.unwrap_or(doy), wx, time: 0.0, real: 0.0, last: Instant::now(), acc: 0.0, wave_off: DVec2::ZERO, prev_cam: cam_pos, prev_vp: [[0.0; 4]; 4], taa: start.taa, prev_plane: Mat4::IDENTITY, plane_box,
+            frame: 0, fps: 60.0, paused: false, show_help: false, show_hud: start.show_hud, goto_open: false, goto_text: String::new(), goto_rx: None,
+            status, status_until: 8.0, shots: args.shots.clone(), eye_off: args.look.as_ref().filter(|l| l.len() >= 5).map(|l| DVec3::new(l[2], l[3], l[4])).unwrap_or(DVec3::ZERO), crash_at: args.crash_at, hold: args.hold, gilrs: open_gamepads(), pad: Controls::default(), pad_id: None, pad_fixed: Vec::new(), pad_events: Vec::new(), pad_move: None, pad_skip: None, pad_rep: None, pad_home: false, parking_brake: false, cam_home: (cy.to_radians(), cp), rng: crash::Rng(secs.to_bits() | 1),
             audio: if args.record.is_some() { Some(audio::Audio::offline()) } else if args.mute { None } else { audio::Audio::new() },
-            record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: true, volume: 1.0, info_open: false, info_page: menu::Page::Flight, pause_open: false, pause_page: menu::Page::Game, pause_at: args.pause_menu, look_sens: 1.0, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: args.fov.unwrap_or(cockpit::FOV).clamp(30.0, 90.0), head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4],
+            record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: start.sound_on, volume: start.volume, info_open: false, info_page: menu::Page::Flight, pause_open: false, pause_page: menu::Page::Game, pause_at: args.pause_menu, look_sens: start.look_sens, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: start.cockpit_fov, head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4],
             g_slow: 1.0, last_bump: 0.0, was_ground: false, prev_vs: 0.0, prev_gear: plane.gear, prev_flaps: plane.flaps, quit: false,
             mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
             sheds: damage::Sheds::default(), fx_anchor: plane.pos, fx_shift: DVec3::ZERO, smoke_acc: 0.0, flash: Vec::new(), damage_spec: args.damage.clone(), wreck_dirty: false, wreck_t: 0.0, wreck_seen: 0.0,
-            start_rx: None, name_rx: None, last_click: -10.0, n_cars: 0, city_glow: 0.0, gauges: gauges::Gauges::new(&plane, secs.to_bits()), plane,
+            start_rx: None, name_rx: None, last_click: -10.0, n_cars: 0, city_glow: 0.0, gauges: gauges::Gauges::new(&plane, secs.to_bits()), av: { let mut a = avionics::Avionics::new(); a.respawn(&plane); a }, ap: autopilot::Autopilot::new(), ap_at: args.autopilot.clone(), time_scale: args.time_scale, rollout: args.rollout, plane,
+            watch: logbook::Watch::default(), flight_t: 0.0, leg_from: String::new(), logbook: logbook::Logbook::load(logbook::Logbook::path_in(cfg)), card: None,
+            persist, settings_file: file, settings_start: start, settings_last: start,
             airport_rx: None, hold_spot: None,
             pending_airport: args.airport.as_deref().and_then(|c| {
                 let i = airports::Db::get().find(c);
@@ -721,6 +893,9 @@ impl Game {
     fn respawn_at(&mut self, lat: f64, lon: f64, alt: f64, heading: f64, speed: f64) {
         self.hold_spot = None;
         self.parking_brake = false;
+        self.ap.disengage("", false);
+        self.watch.reset();
+        self.leg_from.clear();
         self.plane = Plane::spawn(lat, lon, alt, heading, speed);
         // The spawn speed is through the air, not over the ground.
         self.plane.wind = self.wx.steady(self.plane.pos, 300.0);
@@ -740,6 +915,7 @@ impl Game {
         self.warn_t = [-10.0; 4];
         (self.g_slow, self.was_ground, self.prev_vs, self.prev_gear, self.prev_flaps) = (1.0, false, 0.0, self.plane.gear, self.plane.flaps);
         self.gauges = gauges::Gauges::new(&self.plane, self.frame ^ 0x9e37);
+        self.av.respawn(&self.plane);
     }
 
     /// On the ground, at rest, waiting for the terrain under it to load.
@@ -749,7 +925,9 @@ impl Game {
         if let Some(spec) = &self.damage_spec {
             self.plane.dmg.apply_spec(spec);
         }
+        self.watch.grounded();
         self.gauges = gauges::Gauges::new(&self.plane, self.frame ^ 0x51ed);
+        self.av.respawn(&self.plane);
         self.cam_pos = self.plane.pos - self.plane.forward() * 16.0;
         self.cam_dir = -self.plane.forward();
         self.prev_cam = self.cam_pos;
@@ -801,6 +979,8 @@ impl Game {
             // 70 kt, flaps 20, gear down, trimmed down a 3 degree glide.
             self.respawn_at(lat, lon, alt, heading, 36.0);
             self.plane.configure(2, true, 36.0 * 3f64.to_radians().sin());
+            // The runway's ILS is tuned, and its airport is the waypoint.
+            self.av.prefer(idx, &r.ident[e], true);
             self.status = format!("{} {} · final approach runway {} · {:.1} nm", a.code(), a.name, r.ident[e], d / 1852.0);
         } else {
             let start = if e == 0 { r.a } else { r.b } + dir * 25.0;
@@ -830,13 +1010,27 @@ impl Game {
             brake: k(KeyCode::KeyB),
             boost: k(KeyCode::Space),
         };
+        // Elevator trim, as on the gamepad: Home nose down, End nose up (the
+        // keypad's 7 and 1 too). Trimming by hand takes the autopilot off.
+        let trim = ax(k(KeyCode::End) || k(KeyCode::Numpad1), k(KeyCode::Home) || k(KeyCode::Numpad7));
         self.gamepad(dt, &mut c);
         c.brake |= self.parking_brake;
+        if trim != 0.0 && self.mode == Mode::Fly && !self.pause_open && !self.crashed {
+            self.plane.trim = (self.plane.trim + trim * 0.035 * dt).clamp(-0.05, 0.24);
+            if self.ap.on {
+                self.ap.disengage("TRIM", true);
+                self.ap_disconnected();
+            }
+        }
         if let Some(t) = self.crash_at {
             if self.real > t && !self.crashed {
                 c.pitch = -1.0;
                 c.throttle = 1.0;
             }
+        }
+        if self.rollout && self.plane.on_ground && !self.plane.hold {
+            c.throttle = -1.0;
+            c.brake = true;
         }
         c
     }
@@ -852,6 +1046,7 @@ impl Game {
     /// | X (hold) | wheel brakes |
     /// | Y + B | parking brake on / off |
     /// | Y + d-pad up / down | elevator trim nose down / up |
+    /// | Y + d-pad right | autopilot on / off |
     /// | LB / RB | flaps up / down a notch |
     /// | left stick click | landing gear |
     /// | right stick | look around |
@@ -1000,6 +1195,10 @@ impl Game {
             if trim != 0.0 && !self.crashed {
                 // Winds the trim (the angle of attack the elevator holds) at about 2 degrees a second.
                 self.plane.trim = (self.plane.trim + trim * 0.035 * dt).clamp(-0.05, 0.24);
+                if self.ap.on {
+                    self.ap.disengage("TRIM", true);
+                    self.ap_disconnected();
+                }
             }
         }
 
@@ -1048,6 +1247,7 @@ impl Game {
                 (self.cam_yaw, self.cam_pitch) = self.cam_home;
                 self.head.zoom = 1.0;
             }
+            (_, Button::DPadRight) if modifier => self.ap_toggle(),
             (_, Button::East) if modifier => {
                 self.parking_brake = !self.parking_brake;
                 self.status = if self.parking_brake { "Parking brake set" } else { "Parking brake released" }.into();
@@ -1153,6 +1353,18 @@ impl Game {
             KeyCode::F3 => self.wx.open = !self.wx.open,
             KeyCode::KeyP => self.paused = !self.paused,
             KeyCode::KeyH => self.show_hud = !self.show_hud,
+            KeyCode::Enter | KeyCode::NumpadEnter if self.card.is_some() => self.card = None,
+            KeyCode::KeyZ if !self.crashed => self.ap_toggle(),
+            KeyCode::KeyX if !self.crashed => self.ap.press_hdg(),
+            KeyCode::KeyJ if !self.crashed => self.ap.press_nav(false),
+            KeyCode::KeyI if !self.crashed => self.ap.press_nav(true),
+            KeyCode::KeyO if !self.crashed => self.ap.press_alt(&self.plane),
+            KeyCode::BracketLeft => self.av.bug = (self.av.bug - 1.0).rem_euclid(360.0),
+            KeyCode::BracketRight => self.av.bug = (self.av.bug + 1.0).rem_euclid(360.0),
+            KeyCode::Minus => self.av.ap_alt = (self.av.ap_alt - 100.0).max(0.0),
+            KeyCode::Equal => self.av.ap_alt = (self.av.ap_alt + 100.0).min(20_000.0),
+            KeyCode::Comma => self.ap.nudge_vs(-100.0, self.time),
+            KeyCode::Period => self.ap.nudge_vs(100.0, self.time),
             KeyCode::KeyK if !self.crashed => {
                 self.gauges.sync_dg(&self.plane);
                 self.status = "Heading indicator set to the compass".into();
@@ -1170,6 +1382,134 @@ impl Game {
                 self.shots.insert(0, (0.0, p, None));
             }
             _ => {}
+        }
+    }
+
+    /// The landing watch, each physics step (see logbook.rs): where a flight
+    /// began, where a landing came down, and the landing once it is over.
+    fn watch_landing(&mut self) {
+        let p = &self.plane;
+        let (e, n, up) = geo::enu(p.pos);
+        let vs = p.vel.dot(up);
+        let gv = p.vel - up * vs;
+        let f = p.forward();
+        let crab = if gv.length() > 3.0 { wrap180(f.dot(e).atan2(f.dot(n)).to_degrees() - gv.dot(e).atan2(gv.dot(n)).to_degrees()) } else { 0.0 };
+        let s = logbook::Sample { t: self.flight_t, wheels: p.on_ground, hull: p.on_hull, gear_down: p.gear >= 1.0, gear_whole: p.dmg.gear.iter().all(|&g| g), vs, g: p.g_load, ias: p.ias(), gs: gv.length(), crab };
+        match self.watch.step(&s) {
+            Some(logbook::Seen::TakeOff) => self.leg_from = self.airport_at(3000.0).unwrap_or_default(),
+            Some(logbook::Seen::Touch) => {
+                let (rw, near) = self.touchdown_place();
+                self.watch.place(rw, near);
+            }
+            Some(logbook::Seen::Landed(td)) => self.landed(td),
+            None => {}
+        }
+    }
+
+    /// The identifier of the airport within `r` metres, if any.
+    fn airport_at(&self, r: f64) -> Option<String> {
+        let (lat, lon, _) = geo::pos_to_lla(self.plane.pos);
+        let db = airports::Db::get();
+        db.near(lat.to_degrees(), lon.to_degrees(), r).first().map(|(i, _)| db.apts[*i as usize].ident.clone())
+    }
+
+    /// Where the wheels have just come down: on (or just beside) a runway of
+    /// the airfield drawn there, the one best lined up with the heading; else
+    /// the airport it is at, if any.
+    fn touchdown_place(&self) -> (Option<logbook::OnRunway>, Option<String>) {
+        let Some(f) = self.world.airfield_near(self.plane.pos, 3000.0) else { return (None, self.airport_at(3000.0)) };
+        let g = &f.geo;
+        let p = g.local(self.plane.pos);
+        let fw = self.plane.forward();
+        let hd = glam::Vec2::new(fw.dot(g.e) as f32, fw.dot(g.n) as f32).normalize_or_zero();
+        let near = |r: &airports::Runway| {
+            let (s, x) = r.local(p);
+            s > -60.0 && s < r.len + 60.0 && x.abs() < r.width * 0.5 + 25.0
+        };
+        let Some(r) = g.runways.iter().filter(|r| near(r)).max_by(|a, b| hd.dot(a.dir).abs().total_cmp(&hd.dot(b.dir).abs())) else { return (None, Some(g.apt().ident.clone())) };
+        let e = if hd.dot(r.dir) >= 0.0 { 0 } else { 1 };
+        let (s, x) = r.local(p);
+        let (beyond, offset, dir) = if e == 0 { (s - r.thr[0], x, r.dir) } else { (r.len - s - r.thr[1], -x, -r.dir) };
+        let misalign = wrap180((airports::bearing(hd) - airports::bearing(dir)) as f64);
+        (Some(logbook::OnRunway { apt: g.apt().ident.clone(), rwy: r.ident[e].clone(), offset: offset as f64, beyond: beyond as f64, len: r.len as f64, width: r.width as f64, misalign }), None)
+    }
+
+    /// A landing is over: score it, log it, show the card. Not when it ended
+    /// in pieces: that is the wreck's (or the crash's) to tell.
+    fn landed(&mut self, td: logbook::Touchdown) {
+        if self.crashed || self.plane.wrecked() {
+            return;
+        }
+        let score = logbook::score(&td);
+        let to = td.runway.as_ref().map(|r| r.apt.clone()).or_else(|| td.near.clone()).unwrap_or_default();
+        self.logbook.add(logbook::Entry {
+            date: logbook::now_stamp(),
+            from: self.leg_from.clone(),
+            to: to.clone(),
+            rwy: td.runway.as_ref().map(|r| r.rwy.clone()).unwrap_or_default(),
+            secs: td.flight,
+            grade: score.grade,
+            points: score.points,
+            sink: td.sink,
+            g: td.peak_g,
+            bounces: td.bounces,
+            touch_and_go: td.touch_and_go,
+        });
+        if self.persist {
+            self.logbook.save();
+        }
+        let from = std::mem::replace(&mut self.leg_from, if td.touch_and_go { to } else { String::new() });
+        self.card = Some(Card { td, score, from, shown: self.real });
+    }
+
+    /// The settings as they are now.
+    fn settings(&self) -> logbook::Settings {
+        logbook::Settings { sound_on: self.sound_on, volume: self.volume, look_sens: self.look_sens, cockpit_fov: self.cockpit_fov, cockpit: self.cam_mode == 1, show_hud: self.show_hud, taa: self.taa }
+    }
+
+    /// Write the settings if they have changed (what the command line set for
+    /// this session is written only if it was changed again since).
+    fn save_settings(&mut self) {
+        let now = self.settings();
+        if !self.persist || now == self.settings_last {
+            return;
+        }
+        self.settings_last = now;
+        let merged = now.over(&self.settings_start, &self.settings_file);
+        if let Some(path) = logbook::Settings::path_in(logbook::config_dir()) {
+            merged.save(&path);
+        }
+    }
+
+    /// Keys that repeat while held: the heading bug, the selected altitude
+    /// and the vertical speed.
+    fn repeats(code: KeyCode) -> bool {
+        matches!(code, KeyCode::BracketLeft | KeyCode::BracketRight | KeyCode::Minus | KeyCode::Equal | KeyCode::Comma | KeyCode::Period)
+    }
+
+    /// The autopilot's AP key: engage (wings level, holding the vertical
+    /// speed), or let go with the disconnect tone.
+    fn ap_toggle(&mut self) {
+        if self.ap.on {
+            self.ap.disengage("", true);
+            self.ap_disconnected();
+            return;
+        }
+        match self.ap.engage(&self.plane, self.av.ap_alt as f64) {
+            Ok(()) => self.flash.retain(|(f, _)| !f.starts_with("AUTOPILOT")),
+            Err(why) => {
+                self.status = format!("Autopilot will not engage: {why}");
+                self.status_until = self.real + 3.0;
+            }
+        }
+    }
+
+    /// The autopilot has just let go: the tone, and why on the HUD.
+    fn ap_disconnected(&mut self) {
+        let why = self.ap.why;
+        self.flash.push((if why.is_empty() { "AUTOPILOT DISCONNECT".into() } else { format!("AUTOPILOT DISCONNECT  {why}") }, self.real));
+        if let Some(a) = &self.audio {
+            a.event(audio::Event::Disconnect);
         }
     }
 
@@ -1640,6 +1980,31 @@ impl Game {
             }
         }
         let in_menu = self.mode == Mode::Menu;
+        // A scripted run's autopilot, engaged once it is flying.
+        if self.ap_at.is_some() && self.mode == Mode::Fly && self.airport_rx.is_none() && !self.plane.on_ground && self.time > 0.3 {
+            let modes = self.ap_at.take().unwrap_or_default();
+            for m in &modes {
+                let (k, v) = m.split_once('=').unwrap_or((m, ""));
+                let num = v.parse::<f64>().ok();
+                match k {
+                    "bug" => self.av.bug = num.unwrap_or(0.0).rem_euclid(360.0) as f32,
+                    "sel" => self.av.ap_alt = num.unwrap_or(4500.0) as f32,
+                    _ => {}
+                }
+            }
+            self.ap_toggle();
+            for m in &modes {
+                let (k, v) = m.split_once('=').unwrap_or((m, ""));
+                match k {
+                    "hdg" => self.ap.press_hdg(),
+                    "nav" => self.ap.press_nav(false),
+                    "apr" => self.ap.press_nav(true),
+                    "alt" => self.ap.press_alt(&self.plane),
+                    "vs" => self.ap.nudge_vs(v.parse::<f64>().unwrap_or(0.0) - self.ap.vs, self.time),
+                    _ => {}
+                }
+            }
+        }
 
         if let Some((page, t)) = self.pause_at {
             if self.real >= t && self.mode == Mode::Fly {
@@ -1652,7 +2017,7 @@ impl Game {
                 self.pause_at = None;
             }
         }
-        let scale = if self.paused || in_menu || self.pause_open || self.real < self.hold { 0.0 } else { 1.0 };
+        let scale = if self.paused || in_menu || self.pause_open || self.real < self.hold { 0.0 } else { self.time_scale };
         let dt = dt_real * scale;
         self.time += dt;
         if !in_menu {
@@ -1681,10 +2046,25 @@ impl Game {
         if !self.crashed && !in_menu {
             self.acc += dt;
             let h = 1.0 / 180.0;
+            let ap_was = self.ap.on;
             while self.acc >= h {
                 self.acc -= h;
-                let imp = self.plane.step(h, &c, &self.world);
+                // The autopilot works the controls (the pilot's small inputs
+                // added to its own; a firm one takes them back) and the trim.
+                let mut cs = c;
+                if self.ap.on && self.ap.watch(&self.plane, &c).is_none() {
+                    let nav = self.av.nav(&self.plane);
+                    let sel = autopilot::Sel { bug: self.av.bug as f64, alt: self.av.ap_alt as f64, nav: nav.as_ref() };
+                    if let Some(o) = self.ap.fly(h, &self.plane, sel) {
+                        cs.pitch = (c.pitch + o.pitch).clamp(-1.0, 1.0);
+                        cs.roll = (c.roll + o.roll).clamp(-1.0, 1.0);
+                        cs.yaw = (c.yaw + o.yaw).clamp(-1.0, 1.0);
+                        self.plane.trim = (self.plane.trim + o.trim * h).clamp(-0.05, 0.24);
+                    }
+                }
+                let imp = self.plane.step(h, &cs, &self.world);
                 self.gauges.update(h, &self.plane, self.time);
+                self.av.step(h, &self.plane);
                 steps += 1;
                 scrape_n += self.plane.sparks.len();
                 // Anything the aircraft ploughed through goes over in its direction of travel.
@@ -1754,6 +2134,7 @@ impl Game {
                     }
                 }
                 if let Some(imp) = imp {
+                    self.ap.disengage("", false);
                     self.r.clear_particles();
                     let tears = self.wreck_meshes();
                     let mut crash = Crash::new(&imp, &self.plane, &self.group_mesh, &tears, self.rng.0 ^ self.frame, self.wx.steady(imp.pos, 40.0));
@@ -1794,9 +2175,20 @@ impl Game {
                     self.cam_clear_t = 0.0;
                     self.cam_rise = 0.0;
                     self.acc = 0.0;
+                    self.watch.reset();
                     break;
                 }
+                self.flight_t += h;
+                self.watch_landing();
             }
+            if ap_was && !self.ap.on && self.ap.alert > 0.0 {
+                self.ap_disconnected();
+            }
+        }
+        self.ap.tick(dt);
+        // Settings changed in the pause menu are written once it closes.
+        if !self.pause_open {
+            self.save_settings();
         }
         if dt > 0.0 {
             self.destr.update(dt as f32, &self.world, &mut femit);
@@ -1991,7 +2383,7 @@ impl Game {
             let shake = DVec3::new(jit() * 0.006, jit() * 0.006, 0.0);
             let wob = DQuat::from_rotation_y(jit() * 0.004) * DQuat::from_rotation_x(jit() * 0.004);
             let r = self.plane.rot * wob * view.rot;
-            cam = self.plane.pos + self.plane.rot * (view.eye + shake);
+            cam = self.plane.pos + self.plane.rot * (view.eye + self.eye_off + shake);
             dir = r * DVec3::NEG_Z;
             upv = r * DVec3::Y;
             self.cam_pos = cam;
@@ -2145,6 +2537,7 @@ impl Game {
             cut_v: [[0.0; 4]; tiles3d::MAX_CUT_V / 2],
             cs: [[0.0; 4]; 8],
             alto: [if in_menu { 0.0 } else { self.wx.alto }, 4800f32.max(self.wx.cloud_base + 0.4 * self.wx.cloud_depth + 800.0), 0.0, 0.0],
+            av: [[0.0; 4]; avionics::ROWS],
         };
         if !in_menu {
             let cells = self.wx.storm_cells(cam);
@@ -2217,6 +2610,11 @@ impl Game {
             }
         }
         let params = self.instruments(agl);
+        if !in_menu {
+            self.av.refresh(&self.plane, &self.world);
+            g.av = self.av.block(&self.plane, params[0][1], self.time);
+            [g.av[19], g.av[20]] = self.ap.rows(self.time);
+        }
         if !self.crashed && !in_menu {
             let base = Mat4::from_rotation_translation(self.plane.rot.as_quat(), (self.plane.pos - cam).as_vec3());
             let pose = self.plane.pose(&self.model.pieces);
@@ -2343,8 +2741,18 @@ impl Game {
             }
         }
         // Scripted shots can pre-position the chase camera for the next capture.
-        if let Some((_, _, Some((y, p, d)))) = self.shots.first() {
-            (self.cam_yaw, self.cam_pitch, self.cam_dist) = (y.to_radians(), *p, *d);
+        if let Some((_, _, Some(c))) = self.shots.first() {
+            if self.cam_mode == 1 {
+                (self.cam_yaw, self.cam_pitch) = (c[0].to_radians(), c[1].to_radians());
+                if let Some(f) = c.get(2) {
+                    self.cockpit_fov = f.clamp(6.0, 90.0) as f32;
+                }
+                if c.len() >= 6 {
+                    self.eye_off = DVec3::new(c[3], c[4], c[5]);
+                }
+            } else if c.len() >= 3 {
+                (self.cam_yaw, self.cam_pitch, self.cam_dist) = (c[0].to_radians(), c[1], c[2]);
+            }
         }
         let had_shots = shot.is_some() && self.shots.is_empty();
         let (skin_slots, skins) = if in_menu { (Vec::new(), Vec::new()) } else { self.destr.skin_draws() };
@@ -2908,6 +3316,8 @@ impl Game {
                         } else {
                             ui.label(RichText::new("Shortcuts in flight: U sound, C camera, H HUD, F2 anti-aliasing.").size(12.0).color(DIM));
                         }
+                        let kept = if self.persist { "Sound, view and anti-aliasing are kept for next time (options given on the command line win for this session)." } else { "Scripted run: settings are not saved." };
+                        ui.label(RichText::new(kept).size(12.0).color(DIM));
                         padui::follow_focus(ui);
                     }).inner,
                     Page::Controls => menu::controls_list(ui),
@@ -3056,6 +3466,7 @@ impl Game {
                             ui.spacing_mut().slider_width = 140.0;
                             self.wx.controls(ui, &mut self.utc, &mut self.doy, lon, false);
                         }
+                        Page::Logbook => self.logbook_page(ui),
                         _ => {
                             let p = &self.plane;
                             let (_, _, u) = geo::enu(p.pos);
@@ -3108,6 +3519,75 @@ impl Game {
                 });
             });
         });
+    }
+
+    /// The Logbook page of the flight panel: totals, then the latest flights.
+    fn logbook_page(&self, ui: &mut egui::Ui) {
+        use egui::RichText;
+        use menu::{DIM, TEXT};
+        let lb = &self.logbook;
+        let (hours, landings, best) = lb.totals();
+        menu::heading(ui, "TOTALS");
+        egui::Grid::new("lb_tot").num_columns(2).spacing([14.0, 3.0]).show(ui, |ui| {
+            let row = |ui: &mut egui::Ui, k: &str, v: String| {
+                ui.label(RichText::new(k).size(12.5).color(DIM));
+                ui.label(RichText::new(v).monospace().size(13.0).color(TEXT));
+                ui.end_row();
+            };
+            row(ui, "Flight time", logbook::hmm(hours * 3600.0));
+            row(ui, "Landings", format!("{landings}  ({} touch-and-go)", lb.entries.iter().filter(|e| e.touch_and_go).count()));
+            if landings > 0 {
+                let avg = lb.entries.iter().map(|e| e.points as f64).sum::<f64>() / landings as f64;
+                row(ui, "Average", format!("{avg:.0} / 100"));
+            }
+        });
+        if let Some(b) = best {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Best landing").size(12.5).color(DIM));
+                menu::grade_badge(ui, b.grade, 20.0);
+                let at = if b.to.is_empty() { "off-airport".to_string() } else if b.rwy.is_empty() { b.to.clone() } else { format!("{} {}", b.to, b.rwy) };
+                ui.label(RichText::new(format!("{}  {at}  {:.0} fpm", b.points, b.sink)).monospace().size(12.5).color(TEXT));
+            });
+        }
+        ui.add_space(6.0);
+        menu::heading(ui, "RECENT FLIGHTS");
+        if lb.entries.is_empty() {
+            ui.label(RichText::new("Nothing logged yet. Land somewhere and the landing is graded and written in here, with the flight that led to it.").size(12.5).color(DIM));
+        }
+        for e in lb.entries.iter().rev().take(25) {
+            ui.horizontal(|ui| {
+                menu::grade_badge(ui, e.grade, 24.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let from = if e.from.is_empty() { "—" } else { &e.from };
+                    let to = if e.to.is_empty() { "off-airport" } else { &e.to };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{from} → {to}")).monospace().size(13.0).color(TEXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("{}  {:>3}", logbook::hmm(e.secs), e.points)).monospace().size(12.5).color(TEXT));
+                        });
+                    });
+                    let mut d = vec![e.date.clone()];
+                    if !e.rwy.is_empty() {
+                        d.push(format!("rwy {}", e.rwy));
+                    }
+                    d.push(format!("{:.0} fpm", e.sink));
+                    d.push(format!("{:.1} g", e.g));
+                    if e.bounces > 0 {
+                        d.push(format!("{} bounce{}", e.bounces, if e.bounces == 1 { "" } else { "s" }));
+                    }
+                    if e.touch_and_go {
+                        d.push("touch and go".into());
+                    }
+                    ui.label(RichText::new(d.join(" · ")).size(11.0).color(DIM));
+                });
+            });
+        }
+        ui.add_space(4.0);
+        if !self.persist {
+            ui.label(RichText::new("Scripted run: nothing is written to the logbook.").size(11.0).color(menu::ACCENT));
+        }
     }
 
     /// What the airport panel says: the airfield, the runway in use and the
@@ -3172,6 +3652,34 @@ impl Game {
         Some(out)
     }
 
+    /// The course the needles show, in a line for the HUD: the ILS tuned (its
+    /// runway, distance, and the needles' dots: which side of the localizer
+    /// course, above or below the glide path), else the GPS's waypoint. True
+    /// when it is an ILS.
+    fn nav_hud(&self) -> Option<(String, bool)> {
+        if self.crashed {
+            return None;
+        }
+        let n = self.av.nav(&self.plane)?;
+        let nm = n.dist / 1852.0;
+        match (n.src, &self.av.ils) {
+            (avionics::Src::Ils, Some(i)) => {
+                let apt = &airports::Db::get().apts[i.apt as usize].ident;
+                let dots = |d: f64, full: f64| (d / full * 5.0).abs().min(5.0);
+                let side = |d: f64, full: f64, s: [&'static str; 2]| if dots(d, full) < 0.05 { "" } else if d > 0.0 { s[0] } else { s[1] };
+                let loc = n.loc.map(|d| format!("LOC {:.1}{}", dots(d, avionics::LOC_FULL), side(d, avionics::LOC_FULL, ["R", "L"]))).unwrap_or_default();
+                let gs = n.gs.map(|d| format!("GS {:.1}{}", dots(d, avionics::GS_FULL), side(d, avionics::GS_FULL, [" HI", " LO"]))).unwrap_or_else(|| "GS flag".into());
+                Some((format!("ILS {apt} {}  {nm:.1} nm  CRS {:03.0}°  {loc}  {gs}", i.ident, n.dtk), true))
+            }
+            _ => {
+                let w = self.av.waypoint().map(|w| airports::Db::get().apts[w as usize].ident.clone()).unwrap_or_default();
+                let x = n.xtk / 1852.0;
+                let xtk = if x.abs() < 0.05 { String::new() } else { format!("  XTK {:.1} nm {}", x.abs(), if x > 0.0 { "R" } else { "L" }) };
+                Some((format!("GPS {w}  {nm:.1} nm  DTK {:03.0}°{xtk}", n.dtk), false))
+            }
+        }
+    }
+
     fn ui(&mut self, agl: f64) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32) {
         let raw = self.egui_input();
         let (lat, lon, alt) = geo::pos_to_lla(self.plane.pos);
@@ -3188,8 +3696,18 @@ impl Game {
         let mut go: Option<String> = None;
         let mut close_goto = false;
         let mut act = None;
+        let mut drop_card = false;
         let stats = self.world.stats;
         let airport_hud = self.airport_hud();
+        let nav_hud = self.nav_hud();
+        // The autopilot's modes: what it is doing, then what is armed (with
+        // the heading bug in HDG and the altitude selected).
+        let ap_hud = self.ap.on.then(|| {
+            let (on, armed) = self.ap.modes();
+            let on = if self.ap.lat == autopilot::Lat::Hdg { on.replacen("HDG", &format!("HDG {:03.0}°", self.av.bug), 1) } else { on };
+            let armed = if armed.is_empty() { String::new() } else { format!("   arm {armed}") };
+            format!("AP  {on}{armed}   SEL {:.0} ft", self.av.ap_alt)
+        });
         self.src.google.update_attribution(lat.to_degrees(), lon.to_degrees(), agl);
         self.flash.retain(|(_, t)| self.real - t < 4.0);
         let out = self.egui_ctx.clone().run_ui(raw, |root| {
@@ -3237,6 +3755,13 @@ impl Game {
                             } else {
                                 shadow(ui, "GEAR UP  (L)".into(), 20.0, Color32::from_rgb(255, 90, 60));
                             }
+                        }
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        if let Some((l, ils)) = &nav_hud {
+                            shadow(ui, l.clone(), 14.0, if *ils { Color32::from_rgb(120, 230, 140) } else { Color32::from_rgb(235, 120, 235) });
+                        }
+                        if let Some(l) = &ap_hud {
+                            shadow(ui, l.clone(), 14.0, Color32::from_rgb(120, 230, 140));
                         }
                         if self.plane.stalled && !self.crashed {
                             shadow(ui, "STALL".into(), 20.0, Color32::from_rgb(255, 90, 60));
@@ -3337,6 +3862,21 @@ impl Game {
                     });
                 });
             }
+            // A landing's result, fading after a while (or on Enter).
+            if let Some(card) = &self.card {
+                let age = self.real - card.shown;
+                let alpha = (1.0 - (age - CARD_SECS) / CARD_FADE).clamp(0.0, 1.0) as f32;
+                if alpha <= 0.0 || self.crashed {
+                    drop_card = true;
+                } else {
+                    // Beside the flight panel when it is open, not under it.
+                    let x = if self.info_open { -190.0 } else { 0.0 };
+                    egui::Area::new(egui::Id::unique("landing")).anchor(Align2::CENTER_BOTTOM, [x, -60.0]).show(ctx, |ui| {
+                        ui.set_opacity(alpha);
+                        landing_card(ui, card, pad);
+                    });
+                }
+            }
             // Come to rest in pieces without burning: say so, and how to go on.
             if !self.crashed && self.plane.wrecked() && self.plane.vel.length() < 2.0 && (self.plane.on_hull || self.plane.on_ground) {
                 self.wreck_t += self.real - self.wreck_seen;
@@ -3403,6 +3943,9 @@ impl Game {
             padui::focus_ring(ctx, menu::ACCENT);
         });
         self.egui_state.handle_platform_output(&self.window, out.platform_output);
+        if drop_card {
+            self.card = None;
+        }
         // A button or slider left focused on the flight panel would keep the
         // keys from the aircraft, which goes on flying while the panel is open.
         // (Except where the gamepad works the panel.)
@@ -3490,6 +4033,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 g.src.google.save();
+                g.save_settings();
                 el.exit()
             }
             WindowEvent::Resized(s) => g.r.resize(s.width, s.height),
@@ -3497,6 +4041,7 @@ impl ApplicationHandler for App {
                 g.frame();
                 if g.quit {
                     g.src.google.save();
+                    g.save_settings();
                     // Worker threads may be mid-download, so the process just
                     // exits; but the GPU device is torn down first: exiting
                     // under the driver's shader compiler threads can crash it.
@@ -3528,7 +4073,7 @@ impl ApplicationHandler for App {
                                 g.key(code);
                             }
                         } else if !(consumed || g.goto_open) {
-                            if !k.repeat {
+                            if !k.repeat || Game::repeats(code) {
                                 g.key(code);
                             }
                             g.keys.insert(code);

@@ -123,6 +123,8 @@ pub struct Globals {
     pub cs: [[f32; 4]; 8],
     /// mid-level cloud: amount 0..1, height (m)
     pub alto: [f32; 4],
+    /// the radio stack and GPS (avionics.rs; layout in common.wgsl)
+    pub av: [[f32; 4]; crate::avionics::ROWS],
 }
 
 /// The cloud shadow map: the sun's view of the cloud layer (common.wgsl
@@ -983,7 +985,7 @@ impl Renderer {
         let m_photo = module("photo", include_str!("shaders/photo.wgsl"));
         let facade = include_str!("shaders/facade.wgsl");
         let m_build = module("buildings", &format!("{facade}\n{}", include_str!("shaders/buildings.wgsl")));
-        let m_obj = module("plane", include_str!("shaders/plane.wgsl"));
+        let m_obj = module("plane", &crate::glyphs::expand(include_str!("shaders/plane.wgsl")));
         let sky = include_str!("shaders/sky.wgsl");
         let m_comp = module("composite", &format!("{sky}\n{}", include_str!("shaders/composite.wgsl")));
         let m_cloud = module("clouds", &format!("{sky}\n{}", include_str!("shaders/clouds.wgsl")));

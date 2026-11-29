@@ -1,4 +1,7 @@
 //! Parses and validates every shader without needing a GPU.
+#[allow(dead_code)]
+#[path = "../src/glyphs.rs"]
+mod glyphs;
 fn check(name: &str, src: &str) -> bool {
     match naga::front::wgsl::parse_str(src) {
         Err(e) => {
@@ -27,7 +30,6 @@ fn shaders_validate() {
         ("lut", include_str!("../src/shaders/lut.wgsl")),
         ("terrain", include_str!("../src/shaders/terrain.wgsl")),
         ("photo", include_str!("../src/shaders/photo.wgsl")),
-        ("plane", include_str!("../src/shaders/plane.wgsl")),
         ("post", include_str!("../src/shaders/post.wgsl")),
         ("particles_sim", include_str!("../src/shaders/particles_sim.wgsl")),
         ("particles_draw", include_str!("../src/shaders/particles_draw.wgsl")),
@@ -41,6 +43,8 @@ fn shaders_validate() {
     ] {
         ok &= check(name, &format!("{common}\n{src}"));
     }
+    // The aircraft's shader has its lettering written out first, as in render.rs.
+    ok &= check("plane", &format!("{common}\n{}", glyphs::expand(include_str!("../src/shaders/plane.wgsl"))));
     // As in render.rs, buildings and instanced solids share the facade shading.
     let facade = include_str!("../src/shaders/facade.wgsl");
     for (name, src) in [("buildings", include_str!("../src/shaders/buildings.wgsl")), ("inst", include_str!("../src/shaders/inst.wgsl"))] {

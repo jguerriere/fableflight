@@ -48,6 +48,25 @@ struct Globals {
   // half size; north axis + first layer; base and top of its bands, valid.
   cs: array<vec4f, 8>,
   alto: vec4f,       // mid-level cloud: amount 0..1, height (m)
+  // The radio stack (avionics.rs), read by plane.wgsl:
+  //  0 GPS track (deg true), ground speed (kt), map range (nm), power
+  //  1 waypoint bearing (deg), distance (nm), desired track (deg), identifier (packed)
+  //  2 cross-track (nm, + right of course), CDI full scale (nm), 1 = terminal, -
+  //  3 COM1 active, standby; NAV1 active, standby (MHz)   4 the same for COM2, NAV2
+  //  5 squawk, transponder mode (0 off .. 3 ALT), pressure altitude (ft), reply light
+  //  6 autopilot altitude (ft), hour recorder, tachometer hours, transmitting
+  //  7 OBS 1, OBS 2 (deg), marker lamp lit (1 O, 2 M, 3 I), heading bug (deg)
+  //  8-15 airports: east, north (nm), runway heading (deg true, -1 none), identifier
+  //  16 waypoint east, north; where direct-to was set east, north (nm); on an
+  //     ILS the threshold and the centreline 10 nm out instead
+  //  17 ILS: localizer, glideslope deviation (full scales, + right of course /
+  //     above the path), signals received (1 localizer, 2 glideslope), CDI source (0 GPS, 1 ILS)
+  //  18 ILS tuned: course (deg true), distance to the threshold (nm), runway, airport (packed)
+  //  19 autopilot (autopilot.rs): lateral mode (0 off, 1 ROL, 2 HDG, 3 NAV, 4 APR),
+  //     vertical (0 off, 1 VS, 2 ALT, 3 GS), armed (1 NAV, 2 APR, 4 GS, 8 ALT),
+  //     state (0 off, 1 engaged, 2 disconnect alert)
+  //  20 autopilot vertical speed selected (fpm), 1 while the display shows it, -, -
+  av: array<vec4f, 21>,
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var t_trans: texture_2d<f32>;

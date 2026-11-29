@@ -32,6 +32,8 @@ pub mod mat {
     pub const DISPLAY: f32 = 14.0; // radio readout; extra = which display
     pub const SATIN: f32 = 15.0; // satin paint / primer
     pub const PROPDISC: f32 = 16.0; // the blur of a spinning propeller
+    pub const LEGEND: f32 = 17.0; // printed lettering; extra = which (glyphs::LEGENDS), pattern = ink
+    pub const MOULD: f32 = 18.0; // moulded semi-gloss thermoplastic; wear = how polished by hands
 }
 /// Surface patterns (vertex `mat.y`); keep in step with plane.wgsl.
 pub mod pat {
@@ -47,6 +49,7 @@ pub mod pat {
     pub const PANEL: f32 = 10.0; // crinkle-finish instrument panel
     pub const PLACARD: f32 = 11.0; // small printed label
     pub const KNURL: f32 = 12.0;
+    pub const GRAIN: f32 = 13.0; // moulded pebble grain
 }
 /// Light ids (vertex `mat.w` on LAMP); keep in step with plane.wgsl.
 pub mod lamp {
@@ -58,7 +61,11 @@ pub mod lamp {
     pub const LANDING: f32 = 5.0;
     pub const GEAR_DOWN: f32 = 6.0;
     pub const GEAR_UP: f32 = 7.0;
-    pub const ANNUNC: f32 = 8.0;
+    /// marker beacon lamps: outer, middle, inner
+    pub const MARKER_O: f32 = 9.0;
+    pub const MARKER_M: f32 = 10.0;
+    pub const MARKER_I: f32 = 11.0;
+    pub const LOW_VOLT: f32 = 12.0;
 }
 
 #[derive(Clone, Copy)]
@@ -824,6 +831,10 @@ pub enum Anim {
     GearHandle,
     FlapLever,
     TrimWheel,
+    /// slides along its axis with the flaps (the flap position pointer)
+    FlapPointer,
+    /// slides along its axis with the elevator trim
+    TrimPointer,
 }
 
 pub struct Piece {

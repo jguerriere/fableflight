@@ -102,6 +102,8 @@ pub enum Event {
     Clunk(f32),
     /// ploughing through a tree
     Crunch(f32),
+    /// the autopilot letting go: its disconnect tone
+    Disconnect,
 }
 
 #[derive(Default)]
@@ -935,6 +937,13 @@ impl Synth {
                 let v = Voice::new(0.2, r.range(-0.2, 0.2), Bus::Struct).tone(88.0, 70.0, 0.4 * s, 0.05).noise(900.0, 700.0, 1.2, 1.0 * s, 0.012).strike(0.5 * s).res([r.range(600.0, 700.0), r.range(1350.0, 1500.0)], [10.0, 12.0], [0.08, 0.05]);
                 self.push(v);
             }
+            Event::Disconnect => {
+                // Three falling chimes through the cabin speaker.
+                for k in 0..3 {
+                    let v = Voice::new(0.5, 0.0, Bus::Struct).delay(k as f32 * 0.42).tone(1480.0, 1320.0, 0.16, 0.22);
+                    self.push(v);
+                }
+            }
             Event::Crunch(s) => {
                 let s = s.min(2.0);
                 let v = Voice::new(0.6, r.range(-0.5, 0.5), Bus::Mid).pulses(160.0, 15.0, true, 0.9 * s).res([r.range(800.0, 1100.0), r.range(2200.0, 3000.0)], [3.0, 4.0], [0.4, 0.25]).noise(4200.0, 3000.0, 0.7, 0.8 * s, 0.25).tone(70.0, 45.0, 0.5 * s, 0.06);
@@ -1200,7 +1209,7 @@ mod tests {
         p.warn = Warn { stall: 1.0, pull_up: true, overspeed: 1.0, gear: true, ..Default::default() };
         for cabin in [0.0, 1.0] {
             p.cabin = cabin;
-            let ev = [Event::Boom(2.0), Event::Snap(2.0), Event::Bump(3.0), Event::Touch(8.0), Event::Clunk(1.0), Event::Crunch(2.0)];
+            let ev = [Event::Boom(2.0), Event::Snap(2.0), Event::Bump(3.0), Event::Touch(8.0), Event::Clunk(1.0), Event::Crunch(2.0), Event::Disconnect];
             let x = render(p, &ev, 1.5);
             assert!(x.iter().all(|s| s[0].is_finite() && s[1].is_finite() && s[0].abs() <= 1.0 && s[1].abs() <= 1.0));
         }
