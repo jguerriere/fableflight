@@ -504,7 +504,6 @@ pub struct Rec {
     pub other_aircraft: &'static str,
     /// the runway the record names, if any ("7", "28L")
     pub runway: &'static str,
-    pub elev_ft: Option<f32>,
     /// the probable cause looks like it names someone, and is not shown
     pub named: bool,
     // ours, worked out from the above
@@ -599,6 +598,25 @@ impl Rec {
             _ => "Not recorded",
         }
     }
+    /// "1 reciprocating engine", from the record's count and type of engines.
+    pub fn engines_name(&self) -> String {
+        let kind = match self.eng_type {
+            "REC" => "reciprocating",
+            "TP" => "turboprop",
+            "TF" => "turbofan",
+            "TJ" => "turbojet",
+            "TS" => "turboshaft",
+            "ELEC" => "electric",
+            _ => "",
+        };
+        match self.engines {
+            Some(0) => "no engine".into(),
+            Some(n) => format!("{n} {kind}{}engine{}", if kind.is_empty() { "" } else { " " }, if n == 1 { "" } else { "s" }),
+            None if !kind.is_empty() => format!("{kind} engine"),
+            None => "engines not recorded".into(),
+        }
+    }
+
     pub fn category_name(&self) -> &'static str {
         match self.category {
             "AIR" => "Airplane",
@@ -696,6 +714,7 @@ pub struct Video {
 }
 
 impl Video {
+    #[allow(dead_code)] // (the video debriefs come in the next commit)
     pub fn url(&self) -> String {
         format!("https://www.youtube.com/watch?v={}", self.id)
     }
@@ -726,6 +745,7 @@ pub struct Db {
     pub recs: Vec<Rec>,
     /// the same records, packed for the globe
     pub pts: Vec<Pt>,
+    #[allow(dead_code)] // (the video debriefs come in the next commit)
     pub videos: Vec<Video>,
     by_ntsb: HashMap<&'static str, u32>,
     grid: HashMap<(i16, i16), Vec<u32>>,
@@ -889,7 +909,6 @@ impl Db {
                 n_aircraft: s("n_aircraft").parse().unwrap_or(1),
                 other_aircraft: s("other_aircraft"),
                 runway: s("runway"),
-                elev_ft: f("elev_ft", i),
                 named: s("flags").contains('N'),
                 op: op(s("far")),
                 fly: flyable(make, model, category, engines, eng_type, weight),
@@ -933,6 +952,7 @@ impl Db {
     }
 
     /// The video debriefs of a record.
+    #[allow(dead_code)] // (the video debriefs come in the next commit)
     pub fn videos_of(&self, i: u32) -> Vec<&Video> {
         let r = &self.recs[i as usize];
         self.videos.iter().filter(|v| v.ntsb == r.ntsb).collect()
@@ -1028,6 +1048,7 @@ impl Filter {
         self.text.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect::<String>()).filter(|w| !w.is_empty()).collect()
     }
 
+    #[cfg(test)]
     pub fn matches(&self, r: &Rec) -> bool {
         self.matches_q(r, &self.query())
     }

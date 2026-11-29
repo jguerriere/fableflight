@@ -1,4 +1,3 @@
-#[allow(dead_code)] // (the reconstruction uses the rest of it from the next commit on)
 mod accidents;
 mod airframe;
 mod airfield;
@@ -33,6 +32,7 @@ mod relight;
 mod weather;
 mod mvt;
 mod plane;
+mod recon;
 mod render;
 mod roads;
 mod skin;
@@ -68,6 +68,10 @@ enum PauseAct {
     Globe,
     /// back to the globe, showing the real accidents
     Accidents,
+    /// end the accident reconstruction being flown, for its debrief
+    EndCase,
+    /// an NTSB record's card on the accident globe
+    Case(u32),
     Quit,
 }
 
@@ -177,8 +181,12 @@ struct Args {
     rollout: bool,
     /// open the accident globe, with these filters (see `Cases::apply_spec`)
     accidents: Option<String>,
-    /// an NTSB case to open on the accident globe
+    /// an NTSB case: its reconstruction flown straight away (with --menu,
+    /// its card on the accident globe; with --briefing, its briefing)
     case: Option<String>,
+    briefing: bool,
+    /// end the reconstruction after this many seconds, for the debrief (scripted runs)
+    end_case_at: Option<f64>,
 }
 
 fn parse_args() -> Args {
@@ -230,6 +238,8 @@ fn parse_args() -> Args {
         rollout: false,
         accidents: None,
         case: None,
+        briefing: false,
+        end_case_at: None,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -290,11 +300,17 @@ fn parse_args() -> Args {
                 a.accidents = v.get(i + 1).cloned();
                 a.menu = Some(true);
             }
-            // an NTSB case number: its card on the accident globe
+            // an NTSB case number: fly its reconstruction (with --menu, open its card; with --briefing, its briefing)
             "--case" => {
                 a.case = v.get(i + 1).cloned();
-                a.menu = Some(true);
+                a.menu.get_or_insert(false);
             }
+            "--briefing" => {
+                a.briefing = true;
+                a.menu = Some(true);
+                used = 1;
+            }
+            "--end-case-at" => a.end_case_at = num(&v, i),
             "--alt" => a.alt = num(&v, i),
             "--agl" => a.agl = num(&v, i),
             "--heading" => a.heading = num(&v, i).unwrap_or(a.heading),
@@ -415,7 +431,7 @@ fn parse_args() -> Args {
                 used = 1;
             }
             "--help" | "-h" => {
-                println!("fablegame [--menu | --no-menu] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--time HOURS] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--weather] [--pause-menu flight|places|weather|logbook|game|settings|controls[@SECONDS]] [--airport CODE [--runway 28L] [--approach]] [--accidents all|FILTERS] [--case NTSB_NO] [--autopilot on,hdg,nav,apr,alt,vs=500,bug=270,sel=4500] [--time-scale N] [--rollout] [--max-zoom 8..19] [--cockpit] [--fov DEG] [--look YAW,PITCH[,DX,DY,DZ]] [--no-hud] [--no-vsync] [--no-taa] [--mute] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--damage rwing=4.3,laileron=0,rudder=0.5,prop=0.5,engine=0.4,oil=0.6,crack=1,nosegear=0,lsnap=3.4,rfold=3.2,tail=2.0]");
+                println!("fablegame [--menu | --no-menu] [--place \"city or address\"] [--lat D --lon D] [--alt M | --agl M] [--heading DEG] [--time HOURS] [--day 0..364] [--clouds 0..1] [--storms 0..1] [--alto 0..1] [--wind KT,FROM_DEG] [--haze 0.2..40] [--weather] [--pause-menu flight|places|weather|logbook|game|settings|controls[@SECONDS]] [--airport CODE [--runway 28L] [--approach]] [--accidents all|FILTERS] [--case NTSB_NO [--briefing] [--end-case-at SECONDS]] [--autopilot on,hdg,nav,apr,alt,vs=500,bug=270,sel=4500] [--time-scale N] [--rollout] [--max-zoom 8..19] [--cockpit] [--fov DEG] [--look YAW,PITCH[,DX,DY,DZ]] [--no-hud] [--no-vsync] [--no-taa] [--mute] [--offline] [--imagery URL_TEMPLATE] [--google | --no-google] [--photoreal | --no-photoreal] [--photo-detail low|medium|high|ultra] [--no-pave] [--google-key KEY] [--hold SECONDS] [--damage rwing=4.3,laileron=0,rudder=0.5,prop=0.5,engine=0.4,oil=0.6,crack=1,nosegear=0,lsnap=3.4,rfold=3.2,tail=2.0]");
                 std::process::exit(0);
             }
             other => {
@@ -696,6 +712,19 @@ struct Game {
     menu: menu::Menu,
     /// the accident globe on the start screen
     cases: cases::Cases,
+    /// an accident reconstruction being flown (or just ended, its debrief up),
+    /// one being prepared, one asked for on the command line, and a scripted end
+    recon: Option<recon::Flight>,
+    recon_rx: Option<std::sync::mpsc::Receiver<(recon::Plan, f64, f64)>>,
+    pending_case: Option<u32>,
+    end_case_at: Option<f64>,
+    /// the UTC time an airport start should keep (a reconstruction's)
+    keep_utc: Option<f64>,
+    /// the crash happened in a reconstruction: the camera holds still instead of circling
+    calm_crash: Option<(DVec3, DVec3)>,
+    /// last frame's view: the camera and its view-projection, for marking places on the screen
+    last_vp: Mat4,
+    last_cam: DVec3,
     menu_go: Option<f64>,
     heading: f64,
     destr: destruct::Destruction,
@@ -842,7 +871,7 @@ impl Game {
             audio: if args.record.is_some() { Some(audio::Audio::offline()) } else if args.mute { None } else { audio::Audio::new() },
             record: args.record.clone(), rec_audio: Vec::new(), rec_n: 0, rec_t0: Instant::now(), sound_on: start.sound_on, volume: start.volume, info_open: false, info_page: menu::Page::Flight, pause_open: false, pause_page: menu::Page::Game, pause_at: args.pause_menu, look_sens: start.look_sens, head: cockpit::Head::new(cy.to_radians(), cp), cockpit_fov: start.cockpit_fov, head_live: false, warn: audio::Warn::default(), warn_t: [-10.0; 4],
             g_slow: 1.0, last_bump: 0.0, was_ground: false, prev_vs: 0.0, prev_gear: plane.gear, prev_flaps: plane.flaps, quit: false,
-            mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, cases: cases::Cases::new(), menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
+            mode: if args.menu.unwrap_or(true) { Mode::Menu } else { Mode::Fly }, menu, cases: cases::Cases::new(), recon: None, recon_rx: None, pending_case: None, end_case_at: args.end_case_at, keep_utc: None, calm_crash: None, last_vp: Mat4::IDENTITY, last_cam: DVec3::ZERO, menu_go: args.menu_go, heading: args.heading.to_radians(), destr: destruct::Destruction::new(secs.to_bits()),
             sheds: damage::Sheds::default(), fx_anchor: plane.pos, fx_shift: DVec3::ZERO, smoke_acc: 0.0, flash: Vec::new(), damage_spec: args.damage.clone(), wreck_dirty: false, wreck_t: 0.0, wreck_seen: 0.0,
             start_rx: None, name_rx: None, last_click: -10.0, n_cars: 0, city_glow: 0.0, gauges: gauges::Gauges::new(&plane, secs.to_bits()), av: { let mut a = avionics::Avionics::new(); a.respawn(&plane); a }, ap: autopilot::Autopilot::new(), ap_at: args.autopilot.clone(), time_scale: args.time_scale, rollout: args.rollout, plane,
             watch: logbook::Watch::default(), flight_t: 0.0, leg_from: String::new(), logbook: logbook::Logbook::load(logbook::Logbook::path_in(cfg)), card: None,
@@ -864,10 +893,14 @@ impl Game {
         }
         if let Some(c) = &args.case {
             match accidents::Db::get().find(c) {
-                Some(i) => {
+                Some(i) if args.menu == Some(true) => {
                     g.open_accidents();
                     g.case_act(cases::Act::Select(i));
+                    if args.briefing {
+                        g.case_act(cases::Act::Brief(i));
+                    }
                 }
+                Some(i) => g.pending_case = Some(i),
                 None => eprintln!("no NTSB case {c} in the bundled database"),
             }
         }
@@ -948,6 +981,7 @@ impl Game {
         self.restore_wreck_meshes();
         self.flash.clear();
         self.crashed = false;
+        self.calm_crash = None;
         self.cam_rise = 0.0;
         self.cam_ang = None;
         self.acc = 0.0;
@@ -997,7 +1031,7 @@ impl Game {
     fn airport_ready(&mut self, idx: u32, g: Option<Arc<airports::Geo>>, runway: Option<String>, approach: bool, keep_local: bool) {
         let a = &airports::Db::get().apts[idx as usize];
         let local = if keep_local { (self.utc + geo::pos_to_lla(self.plane.pos).1.to_degrees() / 15.0).rem_euclid(24.0) } else { self.menu.hour };
-        self.utc = (local - a.lon / 15.0).rem_euclid(24.0);
+        self.utc = self.keep_utc.take().unwrap_or((local - a.lon / 15.0).rem_euclid(24.0));
         self.mode = Mode::Fly;
         self.menu.starting = false;
         self.status_until = self.real + 12.0;
@@ -1366,7 +1400,12 @@ impl Game {
         if self.mode == Mode::Menu {
             match code {
                 KeyCode::Escape if self.cases.open => self.case_act(cases::Act::Back),
-                KeyCode::Enter | KeyCode::NumpadEnter if self.cases.open => {}
+                KeyCode::Enter | KeyCode::NumpadEnter if self.cases.open => {
+                    if let Some(p) = &self.cases.brief {
+                        let i = p.idx;
+                        self.case_act(cases::Act::Fly(i));
+                    }
+                }
                 KeyCode::Escape if self.menu.show_controls => self.menu.show_controls = false,
                 KeyCode::Escape => self.quit = true,
                 KeyCode::Enter | KeyCode::NumpadEnter => self.begin(),
@@ -1406,7 +1445,9 @@ impl Game {
             KeyCode::F3 => self.wx.open = !self.wx.open,
             KeyCode::KeyP => self.paused = !self.paused,
             KeyCode::KeyH => self.show_hud = !self.show_hud,
+            KeyCode::Enter | KeyCode::NumpadEnter if self.recon.as_ref().is_some_and(|f| f.shown.is_some()) => self.case_act(cases::Act::KeepFlying),
             KeyCode::Enter | KeyCode::NumpadEnter if self.card.is_some() => self.card = None,
+            KeyCode::F4 => self.end_case(recon::Outcome::Ended),
             KeyCode::KeyZ if !self.crashed => self.ap_toggle(),
             KeyCode::KeyX if !self.crashed => self.ap.press_hdg(),
             KeyCode::KeyJ if !self.crashed => self.ap.press_nav(false),
@@ -1495,6 +1536,7 @@ impl Game {
         }
         let score = logbook::score(&td);
         let to = td.runway.as_ref().map(|r| r.apt.clone()).or_else(|| td.near.clone()).unwrap_or_default();
+        let case = self.recon.as_ref().filter(|f| f.outcome.is_none()).map(|f| accidents::Db::get().recs[f.plan.idx as usize].ntsb.to_string()).unwrap_or_default();
         self.logbook.add(logbook::Entry {
             date: logbook::now_stamp(),
             from: self.leg_from.clone(),
@@ -1507,9 +1549,20 @@ impl Game {
             g: td.peak_g,
             bounces: td.bounces,
             touch_and_go: td.touch_and_go,
+            case: case.clone(),
+            outcome: String::new(),
         });
         if self.persist {
             self.logbook.save();
+        }
+        if !case.is_empty() {
+            // A reconstruction's landing ends it: the debrief has the landing in it.
+            if let Some(f) = self.recon.as_mut() {
+                f.landing = Some((td.clone(), score.clone()));
+            }
+            self.end_case(recon::Outcome::Landed(to.clone()));
+            self.leg_from.clear();
+            return;
         }
         let from = std::mem::replace(&mut self.leg_from, if td.touch_and_go { to } else { String::new() });
         self.card = Some(Card { td, score, from, shown: self.real });
@@ -1607,6 +1660,7 @@ impl Game {
     /// Carry out what the accident screens asked for.
     fn case_act(&mut self, a: cases::Act) {
         match a {
+            cases::Act::Back if self.cases.brief.is_some() => self.cases.brief = None,
             cases::Act::Back if self.cases.card.is_some() => self.cases.card = None,
             cases::Act::Back => self.cases.open = false,
             cases::Act::Select(i) => {
@@ -1617,6 +1671,99 @@ impl Game {
                 }
             }
             cases::Act::LookAt(lat, lon, alt) => self.menu.look_at(lat, lon, alt),
+            cases::Act::Brief(i) => self.cases.brief = Some(recon::plan(i, &accidents::Db::get().recs[i as usize])),
+            cases::Act::Fly(i) => self.fly_case(i),
+            cases::Act::KeepFlying => self.recon = None,
+            cases::Act::ToGlobe => {
+                let i = self.recon.take().map(|f| f.plan.idx);
+                self.to_globe();
+                self.open_accidents();
+                if let Some(i) = i {
+                    self.case_act(cases::Act::Select(i));
+                }
+            }
+        }
+    }
+
+    /// Fly the reconstruction of a record: the ground's height at the site
+    /// (and at an airborne start) is looked up in the background, then the
+    /// weather, the date and time are set from the plan and the aircraft
+    /// appears where the plan starts it (see `case_ready`).
+    fn fly_case(&mut self, i: u32) {
+        let r = &accidents::Db::get().recs[i as usize];
+        if !r.has_pos() || r.fly == accidents::Fly::ReadOnly {
+            return;
+        }
+        let plan = recon::plan(i, r);
+        self.cases.brief = None;
+        self.recon = None;
+        self.card = None;
+        self.status = format!("Preparing the reconstruction of NTSB {}…", r.ntsb);
+        self.status_until = self.real + 60.0;
+        if self.mode == Mode::Menu {
+            self.menu.look_at(r.lat, r.lon, 30_000.0);
+            self.menu.starting = true;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let src = self.src.clone();
+        std::thread::spawn(move || {
+            let site_h = ground_elev(&src, plan.site.0, plan.site.1);
+            let start_h = match plan.start {
+                recon::Start::Air { lat, lon, .. } => ground_elev(&src, lat, lon),
+                _ => 0.0,
+            };
+            let _ = tx.send((plan, site_h, start_h));
+        });
+        self.recon_rx = Some(rx);
+    }
+
+    /// The reconstruction's plan, with the ground heights: set the weather,
+    /// the day and the time from it, and start.
+    fn case_ready(&mut self, plan: recon::Plan, site_h: f64, start_h: f64) {
+        let w = &plan.wx;
+        self.wx.clouds = w.clouds;
+        self.wx.cloud_base = site_h as f32 + w.base_agl;
+        self.wx.cloud_depth = w.depth;
+        self.wx.haze = w.haze;
+        (self.wx.wind, self.wx.wind_from, self.wx.gusts) = (w.wind, w.wind_from, w.gusts);
+        (self.wx.storms, self.wx.alto) = (w.storms, w.alto);
+        self.wx.moon_age = plan.moon_age;
+        self.doy = plan.doy;
+        self.utc = plan.utc;
+        self.cases.open = false;
+        let r = &accidents::Db::get().recs[plan.idx as usize];
+        match plan.start.clone() {
+            recon::Start::Runway { apt, runway } | recon::Start::Approach { apt, runway } => {
+                let approach = matches!(plan.start, recon::Start::Approach { .. });
+                self.keep_utc = Some(plan.utc);
+                self.start_airport(apt, runway, approach, true);
+            }
+            recon::Start::Air { lat, lon, agl, heading } => {
+                self.respawn(lat.to_radians(), lon.to_radians(), start_h + agl, heading);
+                self.mode = Mode::Fly;
+                self.menu.starting = false;
+                self.status_until = self.real + 12.0;
+            }
+        }
+        self.status = format!("Reconstruction: NTSB {} · {} · {}", r.ntsb, r.aircraft(), r.place());
+        self.recon = Some(recon::Flight::new(plan, site_h));
+    }
+
+    /// The reconstruction is over: note how, write it in the logbook (unless
+    /// it ended in a landing, which `landed` has written), and the debrief follows.
+    fn end_case(&mut self, o: recon::Outcome) {
+        let Some(f) = self.recon.as_mut().filter(|f| f.outcome.is_none()) else { return };
+        let landed = matches!(o, recon::Outcome::Landed(_));
+        f.end(o.clone());
+        if !landed {
+            let r = &accidents::Db::get().recs[f.plan.idx as usize];
+            self.logbook.add(logbook::Entry { date: logbook::now_stamp(), from: self.leg_from.clone(), to: String::new(), rwy: String::new(), secs: f.t, grade: '-', points: 0, sink: 0.0, g: 0.0, bounces: 0, touch_and_go: false, case: r.ntsb.to_string(), outcome: o.word().to_string() });
+            if self.persist {
+                self.logbook.save();
+            }
+        }
+        if !matches!(o, recon::Outcome::Crashed) {
+            f.shown = Some(self.real);
         }
     }
 
@@ -2037,6 +2184,15 @@ impl Game {
         if let Some((idx, rw, appr)) = self.pending_airport.take() {
             self.start_airport(idx, rw, appr, false);
         }
+        if let Some(i) = self.pending_case.take() {
+            self.fly_case(i);
+        }
+        if let Some(rx) = &self.recon_rx {
+            if let Ok((plan, site_h, start_h)) = rx.try_recv() {
+                self.recon_rx = None;
+                self.case_ready(plan, site_h, start_h);
+            }
+        }
         // Released once the ground under the wheels is there in full detail.
         if let Some((lat, lon, until)) = self.hold_spot {
             let fine = self.world.ground_zoom(lat, lon).is_some_and(|z| z >= self.world.max_zoom.min(16));
@@ -2245,6 +2401,13 @@ impl Game {
                     if !imp.water {
                         self.destr.blast_trees(&mut self.world, &self.r.queue, site, 26.0 + 30.0 * power as f64, gone, &mut femit);
                     }
+                    if self.recon.is_some() {
+                        // No circling camera here: it holds still, back along the way the aircraft came, above the site.
+                        let (_, _, u) = geo::enu(site);
+                        let back = { let b = -self.plane.vel; let h = b - u * b.dot(u); if h.length() > 1.0 { h.normalize() } else { -self.plane.forward() } };
+                        let eye = site + back * 90.0 + u * 35.0;
+                        self.calm_crash = Some((eye, (site + u * 3.0 - eye).normalize()));
+                    }
                     self.crash = Some(crash);
                     self.crashed = true;
                     self.crash_real = self.real;
@@ -2264,6 +2427,28 @@ impl Game {
             }
         }
         self.ap.tick(dt);
+        // A reconstruction: how close it comes to the site, and how it ends.
+        if let Some(f) = self.recon.as_mut().filter(|f| f.outcome.is_none()) {
+            if self.mode == Mode::Fly && self.airport_rx.is_none() && !self.crashed {
+                f.track(self.plane.pos, dt);
+            }
+        }
+        if self.recon.as_ref().is_some_and(|f| f.outcome.is_none() && self.airport_rx.is_none()) {
+            if self.crashed {
+                self.end_case(recon::Outcome::Crashed);
+            } else if self.wreck_t > 2.0 {
+                self.end_case(recon::Outcome::Wrecked);
+            } else if self.end_case_at.is_some_and(|t| self.real > t && self.mode == Mode::Fly) {
+                self.end_case_at = None;
+                self.end_case(recon::Outcome::Ended);
+            }
+        }
+        if let Some(f) = self.recon.as_mut().filter(|f| f.shown.is_none() && f.outcome == Some(recon::Outcome::Crashed)) {
+            // After a crash, a moment to see what happened first.
+            if self.real - self.crash_real > 2.5 {
+                f.shown = Some(self.real);
+            }
+        }
         // Settings changed in the pause menu are written once it closes.
         if !self.pause_open {
             self.save_settings();
@@ -2390,6 +2575,11 @@ impl Game {
             // Keep the side of the planet you are looking at in daylight.
             self.utc = (12.6 - self.menu.lon / 15.0).rem_euclid(24.0);
             self.cam_pos = cam;
+        } else if let Some((eye, look)) = self.calm_crash.filter(|_| self.crashed) {
+            cam = eye;
+            dir = look;
+            upv = eye.normalize();
+            self.cam_pos = eye;
         } else if self.crashed {
             let cr = self.crash.as_ref().unwrap();
             // After an impact up the side of a building, the wreck ends up in the street below.
@@ -2766,6 +2956,7 @@ impl Game {
             self.world.photo_beacons(cam, &mut air_lights);
         }
 
+        (self.last_vp, self.last_cam) = (vp, cam);
         let ui = if in_menu { self.menu_ui(vp, cam, w, h) } else { self.ui(agl) };
         // The smoke volume: a grid around the effects anchor, on its local east/north/up axes.
         {
@@ -3435,6 +3626,11 @@ impl Game {
                         if menu::wide_button(ui, "Back to the globe", Hint::Text("choose a new start"), false, true).clicked() {
                             *act = Some(PauseAct::Globe);
                         }
+                        if self.recon.as_ref().is_some_and(|f| f.outcome.is_none()) {
+                            if menu::wide_button(ui, "End the reconstruction", Hint::of("F4", ""), false, true).clicked() {
+                                *act = Some(PauseAct::EndCase);
+                            }
+                        }
                         if menu::wide_button(ui, "Real accidents (NTSB)", Hint::Text("learn from them"), false, true).clicked() {
                             *act = Some(PauseAct::Accidents);
                         }
@@ -3539,6 +3735,27 @@ impl Game {
                                     });
                                 });
                                 ui.label(RichText::new(format!("{} · {:.0} m runway", a.name.chars().take(38).collect::<String>(), a.longest())).size(11.5).color(DIM));
+                            }
+                            ui.add_space(8.0);
+                            // Real accidents round about, from the NTSB's records.
+                            let near = accidents::Db::get().near(la.to_degrees(), lo.to_degrees(), 25_000.0);
+                            menu::heading(ui, "NTSB ACCIDENTS WITHIN 25 KM");
+                            if near.is_empty() {
+                                ui.label(RichText::new("None on record.").size(12.0).color(DIM));
+                            }
+                            for &(i, d) in near.iter().take(4) {
+                                let r = &accidents::Db::get().recs[i as usize];
+                                let [cr, cg, cb] = r.cause.colour();
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("●").color(Color32::from_rgb(cr, cg, cb)));
+                                    let t = format!("{}  {}  {:.0} km", r.date_str(), r.aircraft().chars().take(22).collect::<String>(), d / 1000.0);
+                                    if ui.add(egui::Button::new(RichText::new(t).size(11.5)).frame(false)).on_hover_text(format!("{} · {} · open its card", r.ntsb, r.cause.name())).clicked() {
+                                        *act = Some(PauseAct::Case(i));
+                                    }
+                                });
+                            }
+                            if near.len() > 4 {
+                                ui.label(RichText::new(format!("and {} more on the accident globe", near.len() - 4)).size(11.0).color(DIM));
                             }
                             ui.add_space(8.0);
                             menu::heading(ui, "AIRPORTS AROUND THE WORLD");
@@ -3668,10 +3885,19 @@ impl Game {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("{from} → {to}")).monospace().size(13.0).color(TEXT));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{}  {:>3}", logbook::hmm(e.secs), e.points)).monospace().size(12.5).color(TEXT));
+                            let pts = if e.is_landing() { format!("{:>3}", e.points) } else { "  —".into() };
+                            ui.label(RichText::new(format!("{}  {pts}", logbook::hmm(e.secs))).monospace().size(12.5).color(TEXT));
                         });
                     });
                     let mut d = vec![e.date.clone()];
+                    if !e.case.is_empty() {
+                        d.push(format!("NTSB {} reconstruction", e.case));
+                    }
+                    if !e.is_landing() {
+                        d.push(e.outcome.clone());
+                        ui.label(RichText::new(d.join(" · ")).size(11.0).color(menu::ACCENT));
+                        return;
+                    }
                     if !e.rwy.is_empty() {
                         d.push(format!("rwy {}", e.rwy));
                     }
@@ -3800,7 +4026,21 @@ impl Game {
         let mut close_goto = false;
         let mut act = None;
         let mut drop_card = false;
+        let mut debrief_act: Option<cases::Act> = None;
         let stats = self.world.stats;
+        // A reconstruction's accident site: where it is on the screen, and its bearing and distance.
+        let site = self.recon.as_ref().filter(|f| f.outcome.is_none()).map(|f| {
+            let (la, lo) = f.plan.site;
+            let p = geo::lla_to_pos(la.to_radians(), lo.to_radians(), f.site_h + 2.0);
+            let c = self.last_vp * (p - self.last_cam).as_vec3().extend(1.0);
+            let size = self.window.inner_size();
+            let scr = (c.w > 0.0).then(|| ((c.x / c.w * 0.5 + 0.5) * size.width as f32, (0.5 - c.y / c.w * 0.5) * size.height as f32));
+            let to = p - self.plane.pos;
+            let brg = to.dot(e).atan2(to.dot(n)).to_degrees().rem_euclid(360.0);
+            let dist = (to - u * to.dot(u)).length();
+            let r = &accidents::Db::get().recs[f.plan.idx as usize];
+            (scr, brg, dist, r.ntsb, r.pos.approximate())
+        });
         let airport_hud = self.airport_hud();
         let nav_hud = self.nav_hud();
         // The autopilot's modes: what it is doing, then what is armed (with
@@ -3868,6 +4108,9 @@ impl Game {
                         }
                         if self.plane.stalled && !self.crashed {
                             shadow(ui, "STALL".into(), 20.0, Color32::from_rgb(255, 90, 60));
+                        }
+                        if let Some((_, brg, dist, ntsb, approx)) = &site {
+                            shadow(ui, format!("NTSB {ntsb} SITE {:.1} nm {brg:03.0}°{}", dist / 1852.0, if *approx { " (approx.)" } else { "" }), 14.0, Color32::from_rgb(255, 170, 90));
                         }
                     });
                 });
@@ -4001,7 +4244,25 @@ impl Game {
                     });
                 });
             }
-            if self.crashed && self.real - self.crash_real > 3.5 {
+            // The accident site, marked where it lies (also with the HUD off).
+            if let Some((Some((x, y)), _, dist, ntsb, approx)) = &site {
+                let ppp = ctx.pixels_per_point();
+                let c = egui::pos2(x / ppp, y / ppp);
+                let p = ctx.layer_painter(egui::LayerId::background());
+                let col = Color32::from_rgb(255, 150, 70);
+                let d = 7.0;
+                let diamond = vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d), c + egui::vec2(-d, 0.0)];
+                p.add(egui::Shape::convex_polygon(diamond.clone(), Color32::from_black_alpha(60), egui::Stroke::new(3.5, Color32::from_black_alpha(140))));
+                p.add(egui::Shape::closed_line(diamond, egui::Stroke::new(1.8, col)));
+                let label = format!("NTSB {ntsb} accident site{}  {:.1} nm", if *approx { " (approximate)" } else { "" }, dist / 1852.0);
+                p.text(c + egui::vec2(11.0, 1.0), Align2::LEFT_CENTER, &label, FontId::proportional(12.5), Color32::from_black_alpha(200));
+                p.text(c + egui::vec2(10.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(12.5), col);
+            }
+            // The debrief, once a reconstruction is over.
+            if let Some(f) = self.recon.as_ref().filter(|f| f.shown.is_some()) {
+                debrief_act = cases::debrief(ctx, f, self.crashed);
+            }
+            if self.crashed && self.real - self.crash_real > 3.5 && self.recon.is_none() {
                 egui::Area::new(egui::Id::unique("crash")).anchor(Align2::CENTER_BOTTOM, [0.0, -70.0]).show(ctx, |ui| {
                     panel.show(ui, |ui| {
                         if pad {
@@ -4048,6 +4309,9 @@ impl Game {
         self.egui_state.handle_platform_output(&self.window, out.platform_output);
         if drop_card {
             self.card = None;
+        }
+        if let Some(a) = debrief_act {
+            self.case_act(a);
         }
         // A button or slider left focused on the flight panel would keep the
         // keys from the aircraft, which goes on flying while the panel is open.
@@ -4102,8 +4366,22 @@ impl Game {
             }
             Some(PauseAct::Globe) => self.to_globe(),
             Some(PauseAct::Accidents) => {
+                let i = self.recon.take().map(|f| f.plan.idx);
                 self.to_globe();
                 self.open_accidents();
+                if let Some(i) = i {
+                    self.case_act(cases::Act::Select(i));
+                }
+            }
+            Some(PauseAct::Case(i)) => {
+                self.recon = None;
+                self.to_globe();
+                self.open_accidents();
+                self.case_act(cases::Act::Select(i));
+            }
+            Some(PauseAct::EndCase) => {
+                self.set_pause_menu(false);
+                self.end_case(recon::Outcome::Ended);
             }
             Some(PauseAct::Quit) => self.quit = true,
             None => {}
