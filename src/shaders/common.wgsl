@@ -57,7 +57,11 @@ struct Globals {
   //  6 autopilot altitude (ft), hour recorder, tachometer hours, transmitting
   //  7 OBS 1, OBS 2 (deg), marker lamp lit (1 O, 2 M, 3 I), heading bug (deg)
   //  8-15 airports: east, north (nm), runway heading (deg true, -1 none), identifier
-  //  16 waypoint east, north; where direct-to was set east, north (nm)
+  //  16 waypoint east, north; where direct-to was set east, north (nm); on an
+  //     ILS the threshold and the centreline 10 nm out instead
+  //  17 ILS: localizer, glideslope deviation (full scales, + right of course /
+  //     above the path), signals received (1 localizer, 2 glideslope), CDI source (0 GPS, 1 ILS)
+  //  18 ILS tuned: course (deg true), distance to the threshold (nm), runway, airport (packed)
   av: array<vec4f, 20>,
 };
 @group(0) @binding(0) var<uniform> G: Globals;

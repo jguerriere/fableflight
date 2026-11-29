@@ -828,6 +828,8 @@ impl Game {
             // 70 kt, flaps 20, gear down, trimmed down a 3 degree glide.
             self.respawn_at(lat, lon, alt, heading, 36.0);
             self.plane.configure(2, true, 36.0 * 3f64.to_radians().sin());
+            // The runway's ILS is tuned, and its airport is the waypoint.
+            self.av.prefer(idx, &r.ident[e], true);
             self.status = format!("{} {} · final approach runway {} · {:.1} nm", a.code(), a.name, r.ident[e], d / 1852.0);
         } else {
             let start = if e == 0 { r.a } else { r.b } + dir * 25.0;
@@ -2247,7 +2249,7 @@ impl Game {
         }
         let params = self.instruments(agl);
         if !in_menu {
-            self.av.refresh(&self.plane);
+            self.av.refresh(&self.plane, &self.world);
             g.av = self.av.block(&self.plane, params[0][1], self.time);
         }
         if !self.crashed && !in_menu {
@@ -3215,6 +3217,34 @@ impl Game {
         Some(out)
     }
 
+    /// The course the needles show, in a line for the HUD: the ILS tuned (its
+    /// runway, distance, and the needles' dots: which side of the localizer
+    /// course, above or below the glide path), else the GPS's waypoint. True
+    /// when it is an ILS.
+    fn nav_hud(&self) -> Option<(String, bool)> {
+        if self.crashed {
+            return None;
+        }
+        let n = self.av.nav(&self.plane)?;
+        let nm = n.dist / 1852.0;
+        match (n.src, &self.av.ils) {
+            (avionics::Src::Ils, Some(i)) => {
+                let apt = &airports::Db::get().apts[i.apt as usize].ident;
+                let dots = |d: f64, full: f64| (d / full * 5.0).abs().min(5.0);
+                let side = |d: f64, full: f64, s: [&'static str; 2]| if dots(d, full) < 0.05 { "" } else if d > 0.0 { s[0] } else { s[1] };
+                let loc = n.loc.map(|d| format!("LOC {:.1}{}", dots(d, avionics::LOC_FULL), side(d, avionics::LOC_FULL, ["R", "L"]))).unwrap_or_default();
+                let gs = n.gs.map(|d| format!("GS {:.1}{}", dots(d, avionics::GS_FULL), side(d, avionics::GS_FULL, [" HI", " LO"]))).unwrap_or_else(|| "GS flag".into());
+                Some((format!("ILS {apt} {}  {nm:.1} nm  CRS {:03.0}°  {loc}  {gs}", i.ident, n.dtk), true))
+            }
+            _ => {
+                let w = self.av.waypoint().map(|w| airports::Db::get().apts[w as usize].ident.clone()).unwrap_or_default();
+                let x = n.xtk / 1852.0;
+                let xtk = if x.abs() < 0.05 { String::new() } else { format!("  XTK {:.1} nm {}", x.abs(), if x > 0.0 { "R" } else { "L" }) };
+                Some((format!("GPS {w}  {nm:.1} nm  DTK {:03.0}°{xtk}", n.dtk), false))
+            }
+        }
+    }
+
     fn ui(&mut self, agl: f64) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32) {
         let raw = self.egui_input();
         let (lat, lon, alt) = geo::pos_to_lla(self.plane.pos);
@@ -3233,6 +3263,7 @@ impl Game {
         let mut act = None;
         let stats = self.world.stats;
         let airport_hud = self.airport_hud();
+        let nav_hud = self.nav_hud();
         self.src.google.update_attribution(lat.to_degrees(), lon.to_degrees(), agl);
         self.flash.retain(|(_, t)| self.real - t < 4.0);
         let out = self.egui_ctx.clone().run_ui(raw, |root| {
@@ -3280,6 +3311,10 @@ impl Game {
                             } else {
                                 shadow(ui, "GEAR UP  (L)".into(), 20.0, Color32::from_rgb(255, 90, 60));
                             }
+                        }
+                        if let Some((l, ils)) = &nav_hud {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                            shadow(ui, l.clone(), 14.0, if *ils { Color32::from_rgb(120, 230, 140) } else { Color32::from_rgb(235, 120, 235) });
                         }
                         if self.plane.stalled && !self.crashed {
                             shadow(ui, "STALL".into(), 20.0, Color32::from_rgb(255, 90, 60));

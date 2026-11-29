@@ -30,7 +30,9 @@ const P_FUSE = 1u; const P_WING = 2u; const P_CTRL = 3u; const P_COWL = 4u; cons
 const P_LINING = 7u; const P_SEAT = 8u; const P_CARPET = 9u; const P_PANEL = 10u; const P_PLACARD = 11u; const P_KNURL = 12u;
 const P_GRAIN = 13u;
 // A legend's pattern is its ink: 20 white or black by the ground it is on, 21
-// white, 22 black, 23 red, 24 green, 25 amber, 26 cyan; 27-29 lit green, amber, white.
+// white, 22 black, 23 red, 24 green, 25 amber, 26 cyan; 27-29 lit green, amber, white;
+// 30, 31 the course indicator's source annunciator, GPS and NAV, lit green by
+// the source in use (G.av[17].w).
 const P_INK = 20u;
 
 const WHITE_PAINT = vec3f(0.80, 0.80, 0.78);
@@ -894,25 +896,35 @@ fn gauge(id: u32, uv: vec2f, px: f32) -> vec4f {
       let k = clamp(round(uv.x / 0.12), -5.0, 5.0);
       var dots = (1.0 - smoothstep(0.02, 0.02 + px, length(uv - vec2f(k * 0.12, 0.0)))) * step(0.5, abs(k));
       dots = max(dots, 1.0 - smoothstep(0.0, px, abs(r - 0.06) - 0.012));
-      // The course needle: deflected to the side the course lies (full scale 5 dots).
+      // The course needle: deflected to the side the course lies (full scale 5
+      // dots), from the GPS or, on an ILS, the localizer.
+      let I = G.av[17];
+      let ils = gps && I.w > 0.5;
+      let ils_rx = u32(I.z + 0.5);
       var dev = 0.0;
       if (gps) { dev = clamp(-G.av[2].x / max(G.av[2].y, 1e-3), -1.1, 1.1) * 0.6; }
+      if (ils) { dev = select(0.0, clamp(-I.x, -1.1, 1.1) * 0.6, (ils_rx & 1u) != 0u); }
       ndl = (1.0 - smoothstep(0.0, px, abs(uv.x - dev) - 0.016)) * step(abs(uv.y), 0.62);
-      // A flag window: TO (white triangle) from the GPS; blank with no station.
+      // A flag window: TO (white triangle) from the GPS; blank with no station,
+      // and for a localizer (which has no to or from).
       let tfb = abs(uv - vec2f(0.33, 0.24)) - vec2f(0.09, 0.07);
       var flags = 0.0;
       var fcol = vec3f(0.0);
       if (max(tfb.x, tfb.y) < 0.0) {
         bg = vec3f(0.0);
-        if (gps) { ink = max(ink, step(abs(uv.x - 0.33), (0.3 - uv.y) * 0.75) * step(0.19, uv.y)); }
+        if (gps && !ils) { ink = max(ink, step(abs(uv.x - 0.33), (0.3 - uv.y) * 0.75) * step(0.19, uv.y)); }
       }
       if (gps) {
         let k2 = clamp(round(uv.y / 0.12), -5.0, 5.0);
         dots = max(dots, (1.0 - smoothstep(0.02, 0.02 + px, length(uv - vec2f(0.0, k2 * 0.12)))) * step(0.5, abs(k2)));
-        // The glideslope needle, parked, and its flag: there is no glideslope to fly.
-        ndl = max(ndl, (1.0 - smoothstep(0.0, px, abs(uv.y) - 0.014)) * step(abs(uv.x), 0.62));
+        // The glideslope needle: on a glideslope it shows where the path lies
+        // (below the middle with the aircraft above it); with none received it
+        // is parked in the middle and its flag is out.
+        let gs_ok = ils && (ils_rx & 2u) != 0u;
+        let gdev = select(0.0, clamp(-I.y, -1.1, 1.1) * 0.6, gs_ok);
+        ndl = max(ndl, (1.0 - smoothstep(0.0, px, abs(uv.y - gdev) - 0.014)) * step(abs(uv.x), 0.62));
         let gb = abs(uv - vec2f(0.36, -0.24)) - vec2f(0.11, 0.065);
-        if (max(gb.x, gb.y) < 0.0) { flags = 1.0; tp = uv; tc = vec2f(0.36, -0.24); ts = S("GS"); th = 0.08; }
+        if (!gs_ok && max(gb.x, gb.y) < 0.0) { flags = 1.0; tp = uv; tc = vec2f(0.36, -0.24); ts = S("GS"); th = 0.08; }
       } else {
         // No station tuned in range: the NAV flag is out and the needle sits in the middle.
         let nb = abs(uv - vec2f(-0.33, 0.24)) - vec2f(0.13, 0.065);
@@ -1116,9 +1128,11 @@ fn disp_gns(q: vec2f, px: f32) -> vec3f {
   if (q.y < by) {
     // CDI source, flight phase; the page group and its pages (the second, the map, shown).
     let y = (by - H.y) * 0.5;
-    var t = lettering(q, vec2f(-H.x + 0.0016, y), S("GPS"), 0.0026, 0.0, 0.17, px);
+    // On an ILS the course indicator is driven by the nav receiver (VLOC).
+    let ils = G.av[17].w > 0.5;
+    var t = lettering(q, vec2f(-H.x + 0.0016, y), pick(S("GPS"), S("VLOC"), ils), 0.0026, 0.0, 0.17, px);
     c = mix(c, green, t);
-    t = lettering(q, vec2f(-H.x + 0.0115, y), pick(S("ENR"), S("TERM"), G.av[2].z > 0.5), 0.0026, 0.0, 0.17, px);
+    t = lettering(q, vec2f(-H.x + 0.0135, y), pick(pick(S("ENR"), S("TERM"), G.av[2].z > 0.5), S("ILS"), ils), 0.0026, 0.0, 0.17, px);
     t = max(t, lettering(q, vec2f(H.x - 0.0175, y), S("NAV"), 0.0026, 1.0, 0.17, px));
     let k = clamp(round((q.x - (H.x - 0.0144)) / 0.0021), 0.0, 6.0);
     let sq = box(q, vec2f(H.x - 0.0144 + k * 0.0021, y), vec2f(0.00068));
@@ -1143,7 +1157,7 @@ fn disp_gns(q: vec2f, px: f32) -> vec3f {
     let top = H.y - i * fh;
     let A = G.av[0];
     let W = G.av[1];
-    var name = S("WPT"); var val = ident_str(W.w); var unit = NOSTR;
+    var name = pick(S("WPT"), S("RWY"), G.av[17].w > 0.5); var val = ident_str(W.w); var unit = NOSTR;
     if (i == 1.0) { name = S("DTK"); val = str_put(str_num(NOSTR, u32(round(W.z)) % 360u, 3u), G('°')); }
     if (i == 2.0) {
       name = S("DIS"); unit = S("NM");
@@ -1461,8 +1475,13 @@ fn surface(in: VOut) -> Shaded {
         case 6u: { ink_c = vec3f(0.1, 0.45, 0.6); }
         default: {}
       }
+      var lit = k >= 7u && k <= 9u;
+      if (k == 10u || k == 11u) {
+        lit = (G.av[17].w > 0.5) == (k == 11u);
+        ink_c = select(vec3f(0.72, 0.72, 0.69), vec3f(0.08, 0.5, 0.12), lit);
+      }
       // Lit legends (annunciators) glow; the rest are paint, lit by the cabin.
-      if (k >= 7u) { emit = ink_c * lg * G.sun_dir.w * mix(0.03, 0.006, night); }
+      if (lit) { emit = ink_c * lg * G.sun_dir.w * mix(0.03, 0.006, night); }
       albedo = mix(albedo * cav, ink_c, lg);
       rough = 0.55 - 0.15 * lg;
       spec_k = 0.5;

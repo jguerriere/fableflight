@@ -256,6 +256,9 @@ mod ink {
     pub const AUTO: f32 = 20.0;
     pub const WHITE: f32 = 21.0;
     pub const LIT_GREEN: f32 = 27.0;
+    /// the course indicator's source annunciator: lit green by the source in use
+    pub const SRC_GPS: f32 = 30.0;
+    pub const SRC_NAV: f32 = 31.0;
 }
 
 /// A printed legend (one of glyphs::LEGENDS) on a quad facing ax × ay, on a
@@ -393,11 +396,11 @@ fn panel(m: &mut Mesh) {
             m.rbox(&PAINT_WHITE, kp + Vec3::new(0.0, 0.0, 0.0071), Vec3::new(0.0006, 0.004, 0.0003), 0.0002, Quat::IDENTITY);
         }
     }
-    // The CDI's source annunciator above it: GPS lit, NAV dark.
+    // The CDI's source annunciator above it: GPS lit en route, NAV on an ILS.
     for (i, t) in ["NAV", "GPS"].iter().enumerate() {
         let c = Vec3::new(-0.094 + i as f32 * 0.038, 0.150, F + 0.002);
         m.rbox(&BLACK, c, Vec3::new(0.012, 0.0055, 0.002), 0.0012, Quat::IDENTITY);
-        legend(m, t, c + Vec3::Z * 0.00205, Vec3::X, Vec3::Y, 0.0098, 0.0038, if i == 1 { ink::LIT_GREEN } else { ink::WHITE }, Vec3::splat(0.01));
+        legend(m, t, c + Vec3::Z * 0.00205, Vec3::X, Vec3::Y, 0.0098, 0.0038, if i == 1 { ink::SRC_GPS } else { ink::SRC_NAV }, Vec3::splat(0.01));
     }
     // Hour recorder legend, the economy-mixture (EGT) and suction placards.
     plac(m, "HOURS", 0.365, 0.0655, 0.012, 0.0035);
