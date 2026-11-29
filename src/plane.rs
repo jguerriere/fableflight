@@ -446,6 +446,8 @@ impl Plane {
                 Anim::GearHandle => hinge(p, if self.gear_down { 0.45 } else { -0.45 }),
                 Anim::FlapLever => hinge(p, -0.35 + 0.7 * self.flap_set as f32 / 3.0),
                 Anim::TrimWheel => hinge(p, self.trim as f32 * 9.0),
+                Anim::FlapPointer => Mat4::from_translation(p.axis * 0.031 * self.flaps as f32),
+                Anim::TrimPointer => Mat4::from_translation(p.axis * ((0.07 - self.trim as f32) * 0.35).clamp(-0.045, 0.045)),
             };
             out.push(match p.parent {
                 Some(i) => out[i] * local,
